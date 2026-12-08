@@ -94,8 +94,13 @@ jobs:
         env:
           GALAXIA_PYTHON: python
         run: pnpm e2e
-      - if: failure()
+      - name: The browser tests' traces and report, when a run fails (`gh run download <run id> -n playwright`)
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: app/playwright-report/
+          name: playwright
+          path: |
+            app/test-results/
+            app/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14

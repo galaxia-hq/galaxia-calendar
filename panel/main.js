@@ -188,6 +188,7 @@ function openSearch() {
 
 function closeSearch() {
   if (!S.search) return false;
+  const inside = $("search").contains(document.activeElement);
   S.search = null;
   $("search").hidden = true;
   $("quick").hidden = false;
@@ -195,6 +196,7 @@ function closeSearch() {
   drawBar();
   render();
   A.loadBrief();
+  if (inside) $("search-btn").focus({ preventScroll: true });   // (back to the button that opens it, not to nothing)
   return true;
 }
 
