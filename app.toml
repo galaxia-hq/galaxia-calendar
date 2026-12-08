@@ -1,0 +1,127 @@
+# The user's Google Calendar beside their agents: their calendars in a panel that looks and works like Google
+# Calendar (galaxia_calendar/backend.py, a plain program written with galaxia_app: a Python package, its dependencies
+# google-auth and google-auth-oauthlib in pyproject.toml), kept in a local cache and synced every 30 seconds. Agents
+# working with it (access "task") read the calendar and PROPOSE events, changes and answers; only the user's click
+# writes to Google. Its own agent ("Calendar") does the AI features: quick add, finding a time, the daily brief, prep.
+name = "calendar"
+label = "Calendar"
+version = "1"
+description = "your Google Calendar, with agents that find times, brief your day and propose changes you accept"
+instances = "one"
+access = "task"
+mark = "mark.svg"
+galaxia = "1.11"
+instructions = """Calendar here is the user's own Google Calendar, shown in the platform's Calendar panel. Times are in
+the user's time zone unless you give an offset; days are YYYY-MM-DD.
+
+Read with calendar_list -- no arguments: what the user has open in the panel, and today's and tomorrow's events; with
+`start`/`end`: the events in that range; with `query`: events matching words (title, place, description, guests).
+Each line ends with [event <id>]. calendar_event gives one event in full (guests and their answers, description,
+video link, prep note), by id or "open" (what the user has open). calendar_free finds open times for the user and
+guests (addresses, or names of people they've met) within working hours.
+
+When the user opens a day, week or event in the panel, you're told ("The user opened the event ... in the Calendar
+panel [event <id>]"). The latest of these is what they're looking at: "this", "this meeting" or "here" mean it.
+
+You never write to the calendar and never send invitations. To add an event, move, shorten or change one, delete
+one, or answer an invitation, call calendar_propose: it shows in the Calendar panel as a ghost event with Accept /
+Edit / Discard, and you are told what the user did. For a series, `scope` says which occurrences: this, following or
+all.
+
+The app's own agent does Calendar's AI features. The app sends it messages starting "(Calendar · ...)": a quick add it
+couldn't read, a time to find, the day's brief, a meeting to prepare. Do exactly what such a message asks: propose
+with calendar_propose, or write with calendar_note, giving the message's `request` id."""
+
+[[links]]
+form = "event/<id>"
+about = "An event: its id, as calendar_list shows it. It opens in the panel with its details."
+
+[[links]]
+form = "day/<day>"
+about = "A day in the calendar: YYYY-MM-DD."
+
+[[links]]
+form = "week/<day>"
+about = "The week holding a day: YYYY-MM-DD."
+
+[agent]
+offered = true
+name = "Calendar"
+
+[backend]
+command = ["python", "-m", "galaxia_calendar.backend"]
+
+[panel]
+entry = "panel/index.html"
+compact = true
+
+[asked]
+when = "(Calendar · "
+pattern = '^(?=\(Calendar · [^:)\n]*: ([^)\n]*)\))\(Calendar · ([^:)\n]*):'
+otherwise = "From Calendar"
+
+# What its messages to its own agent are, as Chat and the list say them: its own asks, never the user's words. [asked]
+# above reads the first one, which the agent is started with (agents.start says no kind).
+[[messages]]
+kind = "quick_add"
+shape = "notice"
+line = "Quick add: {words}"
+
+[[messages]]
+kind = "find_time"
+shape = "notice"
+line = "Find a time: {words}"
+
+[[messages]]
+kind = "brief"
+shape = "notice"
+line = "Daily brief for {day}"
+
+[[messages]]
+kind = "prep"
+shape = "notice"
+line = "Prepare: {title}, {when}"
+open = "ag://calendar/event/{id}"
+
+[capabilities]
+message_agents = true
+notify = true
+context = true
+
+# keeps the backend started with the platform and syncing; reminders and the daily brief are looked at each time
+[[schedules]]
+name = "tick"
+every = "1m"
+
+[[tools]]
+name = "list"
+description = "The user's calendar. No arguments: what they have open in the Calendar panel, and today's and tomorrow's events. With `start`/`end` (a time or a day, YYYY-MM-DD; end defaults to a week after start): the events in that range, one line each ending [event <id>]. With `query` alone: events matching the words, upcoming first."
+input_schema = { type = "object", properties = { start = { type = "string", description = "ISO time (the user's zone if no offset) or YYYY-MM-DD" }, end = { type = "string", description = "ISO time or YYYY-MM-DD (that whole day included)" }, query = { type = "string", description = "words in the title, place, description or guests" }, calendar = { type = "string", description = "only this calendar (its name or id)" }, limit = { type = "integer", description = "at most this many events (default 60)" } } }
+
+[[tools]]
+name = "event"
+description = "One event in full: when, how it repeats, place, video link, organizer, guests and their answers, description, calendar, and its prep note if one was written."
+input_schema = { type = "object", properties = { id = { type = "string", description = "the event's id, as calendar_list shows it, or \"open\": the event the user has open in the panel" } }, required = ["id"] }
+
+[[tools]]
+name = "free"
+description = "Open times of `duration` minutes when the user and the guests are all free, within working hours (unless working_hours is false), between start and end (default: now to a week ahead), on the half hour, at most 3 a day."
+input_schema = { type = "object", properties = { duration = { type = "integer", description = "minutes (default: the user's default event length)" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, start = { type = "string" }, end = { type = "string" }, working_hours = { type = "boolean", description = "only within working hours and days (default true)" }, limit = { type = "integer", description = "how many times (default 12)" } } }
+
+[[tools]]
+name = "propose"
+description = "Propose a change to the user's calendar: a new event (action create), a change to an event (change: new start/end, title, place, guests ...), a deletion (delete), or an answer to an invitation (rsvp: accepted, declined or tentative). It shows in the Calendar panel with Accept / Edit / Discard; nothing is written and no invitation goes out until the user accepts, and you are told what they did."
+input_schema = { type = "object", properties = { action = { type = "string", enum = ["create", "change", "delete", "rsvp"] }, event = { type = "string", description = "change, delete, rsvp: the event's id, or \"open\"" }, title = { type = "string" }, start = { type = "string", description = "ISO time (the user's zone if no offset), or YYYY-MM-DD for an all-day event" }, end = { type = "string", description = "ISO time, or YYYY-MM-DD (the day after the last, as Google counts all-day ends); none: the default length" }, location = { type = "string" }, description = { type = "string" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, video = { type = "boolean", description = "add a Google Meet link" }, recurrence = { type = "string", description = "an RRULE, such as FREQ=WEEKLY;BYDAY=MO,WE" }, calendar = { type = "string", description = "create: which calendar (name or id; default the user's own)" }, response = { type = "string", enum = ["accepted", "declined", "tentative"] }, scope = { type = "string", enum = ["this", "following", "all"], description = "a repeating event: which occurrences (default this)" }, why = { type = "string", description = "one line the user reads: why you propose it" }, request = { type = "string", description = "the id of the app's request you answer, if any" } }, required = ["action"] }
+
+[[tools]]
+name = "note"
+description = "Write for the app's own requests: a meeting's prep note (kind prep, `event`), shown on the event; the day's brief (kind brief, `day`), shown at the top of the Day and Week views; or a short reply to a request you can't answer with a proposal (kind reply)."
+input_schema = { type = "object", properties = { kind = { type = "string", enum = ["prep", "brief", "reply"] }, text = { type = "string", description = "plain text; \"- \" bullets" }, event = { type = "string", description = "prep: the event's id, or \"open\"" }, day = { type = "string", description = "brief: YYYY-MM-DD (default today)" }, request = { type = "string", description = "the id of the app's request you answer" } }, required = ["kind", "text"] }
+
+[[events]]
+name = "calendar.proposed"
+description = "An agent proposed a calendar change for the user to accept: {proposal, action, title}."
+
+[[events]]
+name = "calendar.settled"
+description = "The user answered an agent's proposal: {proposal, outcome: accepted | edited | discarded}."

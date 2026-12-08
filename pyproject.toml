@@ -1,0 +1,18 @@
+# Calendar as a Python package: its modules are galaxia_calendar.*, its manifest's command names them (`python -m
+# galaxia_calendar.backend`), and its tests import them by that name -- from this folder, or anywhere once `pip install
+# -e .` has installed it. Installed, it gets an environment of its own with its dependencies: Google's google-auth (the
+# sign-in's tokens refreshed, the REST calls made with its AuthorizedSession) and google-auth-oauthlib (the sign-in).
+# galaxia_app is not a dependency here: Galaxia gives an app its own copy.
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galaxia-calendar"
+version = "1"
+description = "your Google Calendar, with agents that find times, brief your day and propose changes you accept: a Galaxia app"
+requires-python = ">=3.11"
+dependencies = ["google-auth>=2.30", "google-auth-oauthlib>=1.2"]
+
+[tool.setuptools]
+packages = ["galaxia_calendar"]
