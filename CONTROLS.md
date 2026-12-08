@@ -88,17 +88,19 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Join with … | the call's link, in a new tab | C, K | works |
 | The place | Google Maps search, in a new tab | C "an event's popover…" | works |
 | Links in the description | opened in a new tab | K "views by keyboard…" | works |
-| Prepare | a prep note asked of the Calendar agent, shown working where the note goes | C "an event's popover…" | **fixed**: hidden when the panel's clock differed from the backend's |
-| Write again / Ask again | the prep note asked again | C "notes the Calendar agent wrote…", C "asks with no answer yet…" | **fixed**: no sign it worked; Ask again kept showing "No answer yet" |
+| Tell the agent… | the user's words, as they are, to the Calendar agent with this event (this occurrence, for a repeating one); Enter sends, Shift+Enter a new line, Esc closes the popover; Calendar's keys typed in it stay in it; "Sent to the agent" and a link to its conversation | C "Tell agent in an event's popover…" | works (new: Prepare, and its Write again / Ask again, removed) |
+| Note | a note an agent kept on the event (calendar_note), shown under its details | C "notes the Calendar agent wrote…" | works |
 | Going? Yes / No / Maybe | the answer, through the account invited | C "an event's popover…", C "Going? on the event both accounts have…" | works |
 | Going? "as …" | which account answers, when two were invited | Python `test_writes_go_through_the_account…` | works (new; the sample has no invitation to both) |
-| A suggestion's banner: Accept / Edit / Discard | on an event an agent suggests changing | C "agents' suggestions…", C "suggestion popovers…" | works |
+| A suggestion's banner: Accept / Edit / Discard | on an event an agent suggests changing: each change listed ("+ Maya Chen, − Leo Park", "Notify 30 minutes before"), and what Google emails the guests on Accept | C "agents' suggestions…", C "suggestion popovers…", C "a suggested guest change…" | works |
+| Tell the agent… on a suggestion's ghost | the words with the suggestion; the agent's new suggestion takes its place | C "Tell agent on an empty slot…"; Python `test_about_a_suggestion…` | works (new) |
 
 ## The bubble and the scope question
 
 | Control | What it does | Checked by | Result |
 |---|---|---|---|
 | Title, Enter | saves the new event | K, C | works |
+| Tell the agent… | an empty slot's (dragged, clicked, or in the all-day row): the words with the slot's start, end and calendar, no event saved | C "Tell agent on an empty slot…" | works (new) |
 | More options | the editor with what was given | C "the all-day row…" | works |
 | Save / Cancel | the move or resize saved, or put back | C "the week's grid…" | works |
 | This event / This and following / All events, OK / Cancel, Enter, Esc | which occurrences of a series change | C "a repeating event…" | works |
@@ -129,7 +131,8 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 
 | Control | What it does | Checked by | Result |
 |---|---|---|---|
-| A suggestion's Accept / Edit / Discard | written as suggested, edited first, or let go; the agent told | C "agents' suggestions…"; Python (told) | works |
+| A suggestion's Accept / Edit / Discard | written as suggested, edited first (the editor holds each change: guests added and taken off, the description added to, reminders, colour, busy/free, visibility, guest permissions, calendar), or let go; the agent told | C "agents' suggestions…", C "a suggested guest change…"; Python (told, and every field accepted) | works |
+| A reply to "Tell the agent…" | the agent's question or answer (calendar_note, kind reply) as a card, with Dismiss | Python `test_its_answers…` | works (new) |
 | A suggestion's title | shows it in the grid, with its popover | C "agents' suggestions…" | works |
 | Found times: a time, Pick, Discard all | one shown, picked in the editor, or all let go | C "agents' suggestions…" | **fixed**: the card lost what had been asked once the agent answered |
 | Working: Cancel | the ask let go | C "the side column…" | works |
@@ -162,7 +165,7 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Week starts on, Time zone, Second time zone, Default length, Default notification, Tell agents about | saved, drawn | C "settings…", K "the command palette and the settings" | **fixed**: a choice made by keyboard lost the focus; two quick changes could leave the older one shown (a change's telling came after the next change's answer); another time zone hid the day's brief until a reload |
 | Working hours, Brief time | saved | C "settings…" | works |
 | Working days | saved | C "settings…" | works |
-| AI switches (quick add, find a time, brief, prep, agents' suggestions), Notifications on the computer | saved; what they turn off goes, and comes back | C "settings…" | **fixed**: the daily brief switched off and on again stayed hidden until a reload |
+| AI switches (quick add, find a time, brief, agents' suggestions), Notifications on the computer | saved; what they turn off goes, and comes back | C "settings…" | **fixed**: the daily brief switched off and on again stayed hidden until a reload |
 
 ## Connecting to Google (G)
 
@@ -190,7 +193,20 @@ model `claude-code/sonnet`). The app's own "Calendar" agent ran for real (not he
 | Quick add ("dinner with the Okafor family some evening next week, at our place") | a proposal in the tray: "Dinner with the Okafor family", Fri 6:30 – 9pm, with its reason. Accepted: the event was made, and the agent was told "accepted … created" | 23 s |
 | Find a time with AI ("45 min with Maya Chen next week, a morning") | two slots under "Times for …", with why. One discarded from its popover (the agent was told "declined"), one picked, retitled in the editor and saved (told "changed … and saved it") | 77 s |
 | Brief me | the brief at the top of the day, naming the clash across accounts ("the senior designer interview (Work) vs School pickup with Jo") | about 20 s |
-| Prepare | the prep note on Design review: purpose, who's coming, open questions | 20 s |
+| Prepare (since removed) | the prep note on Design review: purpose, who's coming, open questions | 20 s |
+
+"Tell the agent…" was tried the same way (a fresh scratch home, the sample, a real Calendar agent), each answer
+accepted in the panel and read back from the backend:
+
+| Told | About | What came back | Time |
+|---|---|---|---|
+| "move this to tomorrow same time" | Design review (popover) | a change to the same hour the next day, with why: who is free then | 37 s (the agent started) |
+| "add Maya to this" | Lunch with Leo | `add_guests`: "+ Maya Chen" on the card, and what Google emails; accepted: Maya added, Leo's "yes" kept | 13 s |
+| "add the agenda: 1. … 2. … 3. …" | Budget check-in | `add_to_description`, the three items as a list; accepted: the description became the agenda | 7 s |
+| "make this a 30 minute reminder" | Customer call: Northwind | `reminders: [30]`, in place of the calendar's 10-minute default; accepted | 11 s |
+| "block this for focus, and make it private" | an empty slot (dragged) | a new private "Focus" event on that slot, noting the standup inside it | 17 s |
+
+The agent also said what it proposed in its conversation each time. Nothing was left waiting afterwards.
 
 Afterwards no ask was left waiting, nothing showed as working, and no proposal was left. The daily brief was also
 asked on its own when the backend started, after the brief time, and was answered.

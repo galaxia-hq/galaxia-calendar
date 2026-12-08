@@ -1,8 +1,10 @@
 // An event's popover (its details and actions), an agent's proposal's popover, the quick "Save" bubble a drag or a
 // quick add asks, and the "This event / This and following / All events" question a series' change asks.
-import { A, S, $, accountName, accountOf, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, now, post, richText, toast } from "./state.js";
+import { A, S, $, accountName, accountOf, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, post, richText, toast } from "./state.js";
 import { addDays, dayLabel, dayOf, minutesOf, spanLabel, timeLabel } from "./tz.js";
 import { proposalOn } from "./grid.js";
+import { describe } from "./rrule.js";
+import { keepTell, tellBox } from "./tell.js";
 
 // -- placing a floating box beside what it is about
 
@@ -87,6 +89,8 @@ export function reflow() {
 
 export function openPop(o, anchor) {
   const box = $("pop");
+  const was = S.pop && S.pop.id === o.id && !box.hidden ? box.querySelector(".tell") : null;   // (drawn again: kept)
+  const refocus = keepTell(was);
   closeBubble();
   S.pop = o;
   S.sel = o.id;
@@ -147,10 +151,10 @@ export function openPop(o, anchor) {
     o.transparency === "transparent" ? el("div", { class: "p-sub" }, "Free") : null,
     o.visibility && o.visibility !== "default" ? el("div", { class: "p-sub" }, o.visibility === "private" ? "Private" : "Public") : null));
 
-  // the prep note: the agent's, kept with the event
-  const prep = el("div", { class: "p-prep", id: "pop-prep" });
-  body.push(prep);
-  fillPrep(o, prep);
+  // a note an agent kept on the event (calendar_note)
+  const note = el("div", { class: "p-prep", id: "pop-note" });
+  body.push(note);
+  fillNote(o, note);
 
   const guests = (o.copies || []).filter((x) => x.guest);
   if (guest || guests.length) {
@@ -164,33 +168,20 @@ export function openPop(o, anchor) {
     ...guests.map((x) => el("option", { value: x.account, selected: x.account === as.account }, `as ${accountName(x.account)}`))) : null;
     body.push(el("div", { class: "p-rsvp" }, el("span", {}, "Going?"), segBox, pick));
   }
-  box.replaceChildren(tools, el("div", { class: "p-body" }, ...body));
+  body.push(was || tellBox({ event: o.id, account: o.account }));
+  box.replaceChildren(tools, el("div", { class: "p-body" }, ...body.filter(Boolean)));
   box.hidden = false;
   box.setAttribute("aria-label", o.title || "Event");
   place(box, anchor);
   box.tabIndex = -1;
-  box.focus({ preventScroll: true });
+  if (!refocus()) box.focus({ preventScroll: true });
   A.viewChanged();
 }
 
-function fillPrep(o, box) {
-  const waiting = S.asks.filter((a) => a.kind === "prep" && a.event === o.id).pop();     // (the latest)
-  const draw = (note) => {
-    if (note) {
-      box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Prep note"),
-        el("div", { class: "p-note" }, richText(note.text)),
-        waiting && !waiting.stale ? el("div", { class: "row p-sub", role: "status" }, el("span", { class: "spin" }), "Writing it again…")
-          : S.settings.ai_prep ? el("button", { type: "button", class: "link-btn", onclick: () => A.prepare(o) }, waiting ? "No answer yet · Write again" : "Write again") : null);
-    } else if (waiting && !waiting.stale) {
-      box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Preparing a note…"), shimmer(3));
-    } else if (S.settings.ai_prep && o.end > now() - 86400000) {
-      box.replaceChildren(el("button", { type: "button", class: "btn ai", onclick: () => A.prepare(o) }, mark(18),
-        waiting ? "No answer yet · Ask again" : "Prepare"),
-      el("span", { class: "p-sub" }, " A note on the guests, related mail and what to bring"));
-    } else box.replaceChildren();
-  };
+function fillNote(o, box) {
+  const draw = (note) => box.replaceChildren(...(note ? [el("div", { class: "p-prep-head" }, mark(16), "Note"),
+    el("div", { class: "p-note" }, richText(note.text))] : []));
   if (S.prep.has(o.id)) {
-    draw(null);
     box.replaceChildren(shimmer(2));
     get("event", { id: o.id }).then((r) => { if (S.pop && S.pop.id === o.id) draw(r.note); }).catch(() => draw(null));
   } else draw(null);
@@ -221,18 +212,65 @@ export function closePop() {
 // -- proposals
 
 function proposalBanner(p) {
-  const f = p.fields || {};
   let what;
   if (p.action === "delete") what = "suggests deleting this event";
   else if (p.action === "rsvp") what = `suggests answering ${said[p.response] || p.response}`;
-  else if (f.start !== undefined && !f.all_day) what = `suggests moving it to ${dayLabel(dayOf(f.start, S.tz), { weekday: "short", month: "short", day: "numeric" })}, ${spanLabel(minutesOf(f.start, S.tz), minutesOf(f.end, S.tz) || 1440)}`;
   else what = "suggests a change";
+  const changes = p.action === "change" ? changesOf(p) : [];
+  const mail = mailNote(p);
   return el("div", { class: "p-prop" }, el("div", { class: "p-prop-t" }, mark(16), el("span", {}, el("b", {}, p.by || "An agent"), ` ${what}`)),
+    changes.length ? el("ul", { class: "p-changes" }, ...changes.map((t) => el("li", {}, t))) : null,
     p.why ? el("div", { class: "p-sub" }, p.why) : null,
+    mail ? el("div", { class: "p-sub p-mail" }, icon("mail"), mail) : null,
     el("div", { class: "row" },
       el("button", { type: "button", class: "btn primary", onclick: () => A.settle(p, "accept") }, "Accept"),
       p.action === "change" ? el("button", { type: "button", class: "btn", onclick: () => A.editProposal(p) }, "Edit") : null,
       el("button", { type: "button", class: "btn", onclick: () => A.settle(p, "discard") }, "Discard")));
+}
+
+const COLOR_NAMES = { 1: "Lavender", 2: "Sage", 3: "Grape", 4: "Flamingo", 5: "Banana", 6: "Tangerine", 7: "Peacock",
+  8: "Graphite", 9: "Blueberry", 10: "Basil", 11: "Tomato" };
+const PERMS = [["guestsCanModify", "modify the event"], ["guestsCanInviteOthers", "invite others"], ["guestsCanSeeOtherGuests", "see the guest list"]];
+const who = (a) => a.name || a.email;
+
+/** What an agent's proposal would change, a short line each: "+ Maya Chen, − Sam Okafor", "Notify 30 minutes before". */
+export function changesOf(p) {
+  const f = p.fields || {};
+  const out = [];
+  const change = p.action === "change";
+  if (change && f.start !== undefined) out.push(`Moves to ${proposalWords(p)}`);
+  if (change && f.title !== undefined) out.push(`Title: ${f.title || "(No title)"}`);
+  if (change && f.location !== undefined) out.push(f.location ? `Place: ${f.location}` : "No place");
+  if (change && f.description !== undefined) out.push(f.description ? "A new description" : "No description");
+  const plus = (f.add_attendees || []).map(who), minus = (f.remove_attendees || []).map(who);
+  if (plus.length || minus.length) out.push([plus.length ? `+ ${plus.join(", ")}` : "", minus.length ? `− ${minus.join(", ")}` : ""].filter(Boolean).join(", "));
+  if (change && f.attendees) out.push(f.attendees.length ? `Guests: ${f.attendees.map(who).join(", ")}` : "No guests");
+  if (f.description_add) out.push(`Adds to the description: “${f.description_add.length > 90 ? `${f.description_add.slice(0, 89)}…` : f.description_add}”`);
+  if (change && f.video !== undefined) out.push(f.video ? "Adds a Google Meet link" : "Removes the video call");
+  const rule = ((f.recurrence || []).find((r) => /^RRULE:/i.test(r)) || (f.recurrence || [])[0] || "").replace(/^RRULE:/i, "");
+  if (rule) out.push(`Repeats: ${describe(rule)}`);
+  if (f.reminders) {
+    const mins = (f.reminders.overrides || []).map((x) => x.minutes);
+    out.push(f.reminders.useDefault ? "The calendar's default notifications" : mins.length ? `Notify ${mins.map(minutesText).join(", ")} before` : "No notifications");
+  }
+  if (f.colorId !== undefined) out.push(f.colorId ? `Colour: ${COLOR_NAMES[f.colorId] || f.colorId}` : "The calendar's colour");
+  if (f.transparency) out.push(f.transparency === "transparent" ? "Show as free" : "Show as busy");
+  if (f.visibility) out.push({ default: "Default visibility", public: "Public", private: "Private" }[f.visibility] || f.visibility);
+  for (const [k, t] of PERMS) if (f[k] !== undefined) out.push(`Guests ${f[k] ? "can" : "can't"} ${t}`);
+  if (f.to_cal) out.push(`To the calendar ${(calendarOf(f.to_cal) || {}).name || f.to_cal}`);
+  return out;
+}
+
+/** What Google emails when a proposal is accepted -- sent as the editor's Save sends it (sendUpdates "all"). */
+export function mailNote(p) {
+  const f = p.fields || {};
+  if (p.action === "create") return (f.attendees || []).length ? "On Accept, Google sends the guests invitations." : "";
+  if (p.action !== "change") return "";
+  const target = S.events.find((o) => o.id === p.target);
+  const others = target && target.organizer.self && target.attendees.some((a) => !a.self && !a.resource);
+  if (f.add_attendees || f.remove_attendees || f.attendees || (others && ["start", "title", "location", "description", "description_add", "video"].some((k) => f[k] !== undefined)))
+    return "On Accept, Google emails the guests the change, as saving in the editor does.";
+  return "";
 }
 
 export function proposalWords(p) {
@@ -258,15 +296,20 @@ export function openProposal(p, anchor) {
           el("h2", { class: "p-title" }, f.title || p.target_title || "(No title)"),
           el("div", { class: "p-when" }, proposalWords(p)))),
       p.why ? row("text", p.why) : null,
-      f.location ? row("pin", f.location) : null,
-      (f.attendees || []).length ? row("people", (f.attendees || []).map((a) => a.email).join(", ")) : null,
-      f.video ? row("video", "Google Meet link added when saved") : null,
+      p.action === "create" && f.location ? row("pin", f.location) : null,
+      p.action === "create" && (f.attendees || []).length ? row("people", (f.attendees || []).map((a) => a.email).join(", ")) : null,
+      p.action === "create" && f.video ? row("video", "Google Meet link added when saved") : null,
+      p.action === "create" && f.description ? row("text", el("div", { class: "p-desc" }, richText(f.description))) : null,
+      (() => { const list = changesOf(p);
+        return list.length ? row("pen", el("ul", { class: "p-changes" }, ...list.map((t) => el("li", {}, t)))) : null; })(),
       p.action === "create" && calendarOf(p.cal) ? row("cal", calendarOf(p.cal).name, multi() ? el("span", { class: "p-acct" }, el("span", { class: "acct-dot", style: `--c:${(accountOf(p.account) || {}).color || "#888"}`, "aria-hidden": "true" }), accountName(p.account)) : null) : null,
+      mailNote(p) ? el("div", { class: "p-sub p-mail" }, icon("mail"), mailNote(p)) : null,
       el("div", { class: "p-actions" },
         slot ? el("button", { type: "button", class: "btn primary", onclick: () => A.editProposal(p) }, "Pick this time")
           : el("button", { type: "button", class: "btn primary", onclick: () => A.settle(p, "accept") }, "Accept"),
         !slot && p.action !== "delete" && p.action !== "rsvp" ? el("button", { type: "button", class: "btn", onclick: () => A.editProposal(p) }, "Edit") : null,
-        el("button", { type: "button", class: "btn", onclick: () => A.settle(p, "discard") }, "Discard"))));
+        el("button", { type: "button", class: "btn", onclick: () => A.settle(p, "discard") }, "Discard")),
+      tellBox({ proposal: p.id })));
   box.hidden = false;
   place(box, anchor);
   box.tabIndex = -1;
@@ -309,6 +352,8 @@ export function bubble(opts) {
       el("div", { class: "b-actions" },
         el("button", { type: "button", class: "btn", onclick: () => { const o = { ...opts, title: input.value.trim() }; closeBubble(false); if (opts.onCancel) opts.onCancel(); S.ghost = null; A.openEditor({ fresh: o }); } }, "More options"),
         el("button", { type: "button", class: "btn primary", onclick: save }, "Save")),
+      tellBox({ slot: opts.allDay ? { start: opts.day, end: opts.endDay || addDays(opts.day, 1), all_day: true, cal: A.defaultCalendar() }
+        : { start: at(opts.day, opts.start), end: at(opts.day, opts.end), all_day: false, cal: A.defaultCalendar() } }),
     ];
     setTimeout(() => input.focus(), 0);
   } else {
@@ -339,11 +384,11 @@ export function bubble(opts) {
 
 // -- "This event / This and following events / All events"
 
-export function askScope(what, options = ["this", "following", "all"]) {
+export function askScope(what, options = ["this", "following", "all"], first = options[0]) {
   return new Promise((done) => {
     const box = $("modal");
     const names = { this: "This event", following: "This and following events", all: "All events" };
-    let pick = options[0];
+    let pick = options.includes(first) ? first : options[0];
     const finish = (v) => { box.hidden = true; box.replaceChildren(); done(v); };
     const radios = options.map((v) => el("label", { class: "radio" },
       el("input", { type: "radio", name: "scope", value: v, checked: v === pick, onchange: () => { pick = v; } }), names[v]));
@@ -358,7 +403,7 @@ export function askScope(what, options = ["this", "following", "all"]) {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); }
       if (e.key === "Enter" && e.target.tagName !== "BUTTON") { e.preventDefault(); finish(pick); }
     };
-    box.querySelector("input").focus();
+    (box.querySelector("input:checked") || box.querySelector("input")).focus();
   });
 }
 
@@ -490,4 +535,4 @@ export async function rsvp(o, response, account = "") {
   }
 }
 
-Object.assign(A, { reflow, openPop, closePop, refreshPop, openProposal, bubble, closeBubble, askScope, saveNew, saveMove, remove, removeNow, rsvp });
+Object.assign(A, { reflow, openPop, closePop, refreshPop, openProposal, bubble, closeBubble, askScope, saveNew, saveMove, remove, removeNow, rsvp, changesOf, mailNote });

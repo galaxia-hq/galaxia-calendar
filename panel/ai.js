@@ -63,18 +63,6 @@ export async function findTimeAI(words) {
   }
 }
 
-export async function prepare(o) {
-  try {
-    for (const a of S.asks.filter((x) => x.kind === "prep" && x.event === o.id && x.stale))   // (asked before, no answer)
-      await post("drop_ask", { id: a.id }).catch(() => {});
-    await post("ask", { kind: "prep", event: o.id });
-    await A.loadState();
-    A.refreshPop();
-  } catch (err) {
-    failed(err, "Couldn't ask for a prep note");
-  }
-}
-
 // -- the agents' suggestions
 
 export async function settle(p, action) {
@@ -92,15 +80,24 @@ export async function settle(p, action) {
   }
 }
 
-export function editProposal(p) {
+/** The editor opened on a suggestion: the event it changes as it is now (read, if it isn't in the range shown), with the
+ * suggestion's changes on it. */
+export async function editProposal(p) {
   A.closePop();
-  A.openEditor({ proposal: p });
+  let base = null;
+  if (p.action === "change") {
+    base = S.events.find((o) => o.id === p.target) || null;
+    if (!base) {
+      try { base = (await get("event", { id: p.target, ...(p.account ? { account: p.account } : {}) })).event; } catch { base = null; }
+    }
+  }
+  A.openEditor({ proposal: p, base });
 }
 
 /** The tray over the grid: what the agents suggest, and what the Calendar agent is working on. */
 export function drawTray() {
   const box = $("tray");
-  const asks = S.asks.filter((a) => a.kind === "quick_add" || a.kind === "find_time");
+  const asks = S.asks.filter((a) => a.kind === "quick_add" || a.kind === "find_time" || (a.kind === "tell" && a.reply));
   const props = S.proposals;
   if (!asks.length && !props.length) { box.hidden = true; box.replaceChildren(); A.reflow(); return; }
   const cards = [];
@@ -111,11 +108,12 @@ export function drawTray() {
     groups.get(k).push(p);
   }
   for (const a of asks) {
-    if (groups.has(a.id)) continue;
+    if (groups.has(a.id) && a.kind !== "tell") continue;
     const what = a.kind === "quick_add" ? `Reading “${a.text}”` : `Finding a time: “${a.text}”`;
     if (a.reply) {
       cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), "Calendar agent"),
-        el("div", { class: "card-t" }, a.kind === "quick_add" ? `“${a.text}”` : `Find a time: “${a.text}”`),
+        el("div", { class: "card-t" }, a.kind === "quick_add" ? `“${a.text}”` : a.kind === "tell" ? `You: “${a.text}”` : `Find a time: “${a.text}”`),
+        a.kind === "tell" && a.title ? el("div", { class: "p-sub" }, `About ${a.title}`) : null,
         el("div", { class: "card-why" }, richText(a.reply)),
         el("div", { class: "row" }, el("button", { type: "button", class: "btn", onclick: () => drop(a) }, "Dismiss"))));
     } else if (a.stale) {
@@ -132,6 +130,10 @@ export function drawTray() {
   }
   for (const [key, list] of groups) {
     const a = S.asks.find((x) => x.id === key) || (list[0].ask_kind ? { id: key, kind: list[0].ask_kind, text: list[0].ask_text } : null);
+    if (a && a.kind === "tell" && list.length > 1) {                 // (what the user told it: each its own card)
+      for (const p of list) cards.push(oneCard(p));
+      continue;
+    }
     const slots = list.length > 1 || (a && a.kind === "find_time");
     if (slots) {
       cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), list[0].by || "An agent"),
@@ -147,23 +149,32 @@ export function drawTray() {
         } }, "Discard all"))));
       continue;
     }
-    const p = list[0];
-    const f = p.fields || {};
-    cards.push(el("div", { class: "card" },
-      el("div", { class: "card-k" }, mark(16), `${p.by || "An agent"} suggests`),
-      el("button", { type: "button", class: "card-t linkish", onclick: () => focusProposal(p) },
-        p.action === "create" ? `${f.title || "(No title)"} · ${proposalWords(p)}` : p.action === "change" && f.start !== undefined
-          ? `Move “${p.target_title || "(No title)"}” to ${proposalWords(p)}` : proposalWords(p)),
-      p.why ? el("div", { class: "card-why" }, p.why) : null,
-      multi() && p.action === "create" && calendarOf(p.cal) ? el("div", { class: "p-sub" }, `To ${calendarOf(p.cal).name} · ${accountName(p.account)}`) : null,
-      el("div", { class: "row" },
-        el("button", { type: "button", class: "btn primary sm", onclick: () => settle(p, "accept") }, "Accept"),
-        p.action === "create" || p.action === "change" ? el("button", { type: "button", class: "btn sm", onclick: () => editProposal(p) }, "Edit") : null,
-        el("button", { type: "button", class: "btn sm", onclick: () => settle(p, "discard") }, "Discard"))));
+    cards.push(oneCard(list[0]));
   }
   box.replaceChildren(el("div", { class: "tray-in" }, ...cards));
   box.hidden = false;
   A.reflow();
+}
+
+/** One agent's suggestion as a card: what it would do -- each change, for a change ("+ Maya Chen, − Sam Okafor") --
+ * why, what Google emails on Accept, and Accept / Edit / Discard. */
+function oneCard(p) {
+  const f = p.fields || {};
+  const changes = p.action === "change" ? A.changesOf(p).filter((t) => !t.startsWith("Moves to ")) : [];
+  const mail = A.mailNote(p);
+  return el("div", { class: "card" },
+    el("div", { class: "card-k" }, mark(16), `${p.by || "An agent"} suggests`),
+    el("button", { type: "button", class: "card-t linkish", onclick: () => focusProposal(p) },
+      p.action === "create" ? `${f.title || "(No title)"} · ${proposalWords(p)}` : p.action === "change" && f.start !== undefined
+        ? `Move “${p.target_title || "(No title)"}” to ${proposalWords(p)}` : proposalWords(p)),
+    changes.length ? el("div", { class: "card-changes" }, changes.join(" · ")) : null,
+    p.why ? el("div", { class: "card-why" }, p.why) : null,
+    multi() && p.action === "create" && calendarOf(p.cal) ? el("div", { class: "p-sub" }, `To ${calendarOf(p.cal).name} · ${accountName(p.account)}`) : null,
+    mail ? el("div", { class: "p-sub p-mail" }, icon("mail"), mail) : null,
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "btn primary sm", onclick: () => settle(p, "accept") }, "Accept"),
+      p.action === "create" || p.action === "change" ? el("button", { type: "button", class: "btn sm", onclick: () => editProposal(p) }, "Edit") : null,
+      el("button", { type: "button", class: "btn sm", onclick: () => settle(p, "discard") }, "Discard")));
 }
 
 async function drop(a) {
@@ -301,4 +312,4 @@ function minutesLabel(ms) {
   return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
 }
 
-Object.assign(A, { quickAdd, quickBubble, findTimeAI, prepare, settle, editProposal, drawTray, loadBrief, drawBrief, drawCompact, briefToday });
+Object.assign(A, { quickAdd, quickBubble, findTimeAI, settle, editProposal, drawTray, loadBrief, drawBrief, drawCompact, briefToday });

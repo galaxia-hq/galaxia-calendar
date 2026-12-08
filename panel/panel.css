@@ -391,6 +391,25 @@ kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--ring)
 .p-prop { border: 1px dashed var(--accent-line); background: var(--accent-soft); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .p-prop-t { display: flex; align-items: center; gap: 8px; }
 .p-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.p-changes { margin: 0; padding: 0 0 0 16px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.p-changes li::marker { color: var(--accent); }
+.p-mail { display: flex; align-items: flex-start; gap: 6px; }
+.p-mail svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+.card-changes { font-size: 12.5px; }
+/* "Tell the agent…": one line that grows as you type, at the foot of a popover or the new-slot bubble */
+.tell { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.tell-row { display: flex; align-items: flex-start; gap: 8px; border: 1px solid var(--axis); border-radius: 18px; padding: 7px 12px 7px 10px;
+  background: var(--surface); cursor: text; transition: border-color .12s, box-shadow .12s; }
+.tell-row:focus-within { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-soft); }
+.tell-row .gx { margin-top: 2px; }
+.tell-in { flex: 1; min-width: 0; height: 20px; max-height: 132px; border: 0; padding: 0; outline: none; background: transparent; resize: none;
+  font-size: 13.5px; line-height: 20px; overflow-y: hidden; }
+.tell-in:focus-visible { outline: none; }
+.tell-in.tall { overflow-y: auto; }
+.tell-in[aria-busy="true"] { opacity: .6; }
+.tell-said { display: flex; align-items: center; gap: 8px; padding-left: 12px; font-size: 12.5px; color: var(--ink-2); }
+.tell-said:empty { display: none; }
+.bubble .tell { margin-top: 2px; }
 .bubble { width: 340px; max-width: calc(100% - 16px); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .b-title { border: 0; border-bottom: 2px solid var(--accent); background: transparent; font-size: 19px; padding: 4px 2px; outline: none; }
 .b-title.static { border: 0; font-weight: 500; font-size: 16px; }

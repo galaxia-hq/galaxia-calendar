@@ -59,7 +59,7 @@ const WORK = "alex.rivera@example.com";
 /** The settings the sample starts with (put back by a test that changes them). */
 const DEFAULTS = { week_start: null, timezone: "", second_tz: "", default_length: 30, default_reminder: 10, tell_agents: "changes",
   work_start: "09:00", work_end: "17:00", brief_time: "07:30", work_days: [1, 2, 3, 4, 5], ai_quick_add: true, ai_find_time: true,
-  ai_brief: true, ai_prep: true, ai_proposals: true, notify_system: true };
+  ai_brief: true, ai_proposals: true, notify_system: true };
 const HOME = "alex.rivera@personal.example";
 
 test.afterEach(async ({ page }) => {
@@ -247,7 +247,7 @@ test("an invitation answered from the side column", async ({ page }) => {
   expect(st.invitations.map((o: { title: string }) => o.title)).not.toContain("Quarterly planning with Contoso");
 });
 
-test("an event's popover: join, place, guests, mail, duplicate, edit, prepare, answer, close", async ({ page }) => {
+test("an event's popover: join, place, guests, mail, duplicate, edit, answer, close; no Prepare", async ({ page }) => {
   const { panel, instance } = await opened(page);
   const pop = panel.locator("#pop");
   await ev(panel, "Design review").focus();
@@ -265,15 +265,11 @@ test("an event's popover: join, place, guests, mail, duplicate, edit, prepare, a
   await expect(panel.locator("#e-title")).toHaveValue("Design review: onboarding flow");
   await panel.getByRole("button", { name: "Close without saving" }).click();
 
-  // Prepare: asked of the Calendar agent (held: it waits, its place shown working)
+  // no Prepare any more: the "Tell the agent…" box in its place (its own test, below)
   await ev(panel, "Customer call: Northwind").focus();                 // (by keyboard: others may be drawn over it)
   await ev(panel, "Customer call: Northwind").press("Enter");
-  await pop.getByRole("button", { name: "Prepare" }).click();
-  await expect(pop.locator("#pop-prep")).toContainText("Preparing a note");
-  const st = await api(panel, instance, "state");
-  const prep = st.asks.find((a: { kind: string }) => a.kind === "prep");
-  expect(prep.title).toBe("Customer call: Northwind");
-  await api(panel, instance, "drop_ask", { id: prep.id });
+  await expect(pop.getByRole("textbox", { name: "Tell the agent" })).toBeVisible();
+  await expect(pop.getByRole("button", { name: /Prepare|Write again|Ask again/ })).toHaveCount(0);
   await pop.getByRole("button", { name: "Close" }).click();
   await expect(pop).toBeHidden();
 
@@ -652,8 +648,9 @@ test("settings: every switch and choice saved to the backend, and put back", asy
   await set.getByRole("button", { name: "Sat" }).click();
   await expect.poll(() => saved("work_days")).toEqual([1, 2, 3, 4, 5, 6]);
   await expect(set.getByRole("button", { name: "Sat" })).toHaveAttribute("aria-pressed", "true");
+  await expect(set.getByRole("switch", { name: /Meeting prep/ })).toHaveCount(0);           // (gone: "Tell agent" instead)
   for (const [name, k] of [["Quick add with AI", "ai_quick_add"], ["Find a time with AI", "ai_find_time"], ["Daily brief", "ai_brief"],
-    ["Meeting prep", "ai_prep"], ["Agents' suggestions", "ai_proposals"], ["Notifications on the computer", "notify_system"]]) {
+    ["Agents' suggestions", "ai_proposals"], ["Notifications on the computer", "notify_system"]]) {
     const sw = set.getByRole("switch", { name: new RegExp(`^${name.replace(/[']/g, ".")}`) });
     await sw.press("Space");                                                       // by keyboard
     await expect.poll(() => saved(k)).toBe(false);
@@ -927,13 +924,13 @@ test("a narrow panel: quick add's button, the side column's Settings, Esc", asyn
   await expect(panel.locator("#settings")).toBeHidden();
 });
 
-test("notes the Calendar agent wrote: a prep note (Write again) and the day's brief (Again)", async ({ page }) => {
+test("notes the Calendar agent wrote: a note on an event and the day's brief (Again)", async ({ page }) => {
   const { panel, instance } = await opened(page);
   const note = async (args: object) => {
     const got = await (await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "note", args } })).json();
     expect(got.isError).toBeFalsy();
   };
-  const title = own("Prep me");
+  const title = own("Noted");
   await gone(panel, instance, title);
   const made = (await api(panel, instance, "create", { cal: "", event: { title, start: "2026-10-01T12:00", end: "2026-10-01T12:30" } })).event;
   await note({ kind: "prep", event: made.id, text: "- Maya wants the empty states\n- Bring the v3 screens" });
@@ -941,9 +938,8 @@ test("notes the Calendar agent wrote: a prep note (Write again) and the day's br
   await ev(panel, title).click();
   const pop = panel.locator("#pop");
   await expect(pop.locator(".p-note")).toContainText("Maya wants the empty states");
-  await pop.getByRole("button", { name: "Write again" }).click();
-  await expect(pop.locator("#pop-prep")).toContainText("Writing it again");
-  expect((await api(panel, instance, "state")).asks.some((a: { kind: string }) => a.kind === "prep")).toBe(true);
+  await expect(pop.locator("#pop-note .p-prep-head")).toHaveText("Note");
+  await expect(pop.getByRole("button", { name: /Write again|Prepare/ })).toHaveCount(0);
   await pop.getByRole("button", { name: "Close" }).click();
   await api(panel, instance, "delete", { id: made.id, account: made.account, now: true });
   // the brief of tomorrow (today's is the next test's, with no note), in Day view
@@ -974,7 +970,8 @@ test("suggestion popovers: Edit on a ghost and on a moving event's banner", asyn
   await panel.locator("#editor").press("Escape");
   await propose({ action: "change", event: "lunch", start: "2026-10-01T12:30", end: "2026-10-01T13:30", why: "later" });
   await ev(panel, "Lunch with Leo").click({ position: { x: 10, y: 6 } });
-  await expect(panel.locator("#pop .p-prop")).toContainText("suggests moving it");
+  await expect(panel.locator("#pop .p-prop")).toContainText("suggests a change");
+  await expect(panel.locator("#pop .p-prop .p-changes")).toContainText("Moves to");
   await panel.locator("#pop .p-prop").getByRole("button", { name: "Edit" }).click();
   await expect(panel.locator("#e-title")).toHaveValue("Lunch with Leo");
   await expect(panel.locator("#editor").getByLabel("Start time")).toHaveValue("12:30");
@@ -1012,13 +1009,12 @@ test("the editor's video: an event's call joined or removed; the all-day row's f
   }
 });
 
-test("asks with no answer yet: Ask again and Dismiss in the tray, Ask again on a prep note", async ({ page }) => {
+test("asks with no answer yet: Ask again and Dismiss in the tray", async ({ page }) => {
   test.setTimeout(90_000);
   const { panel, instance } = await opened(page);
   const tray = panel.locator("#tray");
   await api(panel, instance, "ask", { kind: "quick_add", text: "the thing with Sam" });
   await api(panel, instance, "ask", { kind: "find_time", text: "an hour with Ana" });
-  await api(panel, instance, "ask", { kind: "prep", event: "review" });
   await expect(tray.locator(".card.working")).toHaveCount(2);
   // (GALAXIA_CALENDAR_ASK_STALE: 20 s, playwright.config.ts) -- then "No answer yet", nothing else telling the panel
   await expect(tray.getByText("No answer yet.")).toHaveCount(2, { timeout: 40_000 });
@@ -1027,11 +1023,144 @@ test("asks with no answer yet: Ask again and Dismiss in the tray, Ask again on a
   await expect(tray.locator(".card.working", { hasText: "the thing with Sam" })).toBeVisible();
   await tray.locator(".card", { hasText: "an hour with Ana" }).getByRole("button", { name: "Dismiss" }).click();
   await expect(tray.locator(".card", { hasText: "an hour with Ana" })).toHaveCount(0);
-  await ev(panel, "Design review").click();
-  const prep = panel.locator("#pop #pop-prep");
-  await prep.getByRole("button", { name: /Ask again/ }).click();
-  await expect(prep).toContainText(/Preparing a note|Writing it again/);
   const asks = (await api(panel, instance, "state")).asks;
-  expect(asks.map((a: { kind: string; text?: string }) => `${a.kind} ${a.text || ""}`.trim()).sort()).toEqual(["prep", "quick_add the thing with Sam"]);
+  expect(asks.map((a: { kind: string; text?: string }) => `${a.kind} ${a.text || ""}`.trim()).sort()).toEqual(["quick_add the thing with Sam"]);
   for (const a of asks) await api(panel, instance, "drop_ask", { id: a.id });
+});
+
+// -- "Tell the agent…": the user's words, as they are, to Calendar's own agent (held here: kept, never sent), with what
+// was selected -- read from the panel's own POST tell, its body and the backend's answer (the message it sent)
+
+async function told(page: Page, act: () => Promise<unknown>) {
+  const resp = page.waitForResponse((r) => r.url().includes("/api/tell") && r.request().method() === "POST");
+  await act();
+  const r = await resp;
+  expect(r.ok()).toBe(true);
+  return { asked: r.request().postDataJSON(), got: await r.json() };
+}
+
+test("Tell agent in an event's popover: keys stay in the box, Shift+Enter a new line, Enter sends it with the event", async ({ page }) => {
+  const { panel, instance } = await opened(page);
+  const pop = panel.locator("#pop");
+  await ev(panel, "Customer call: Northwind").focus();
+  await ev(panel, "Customer call: Northwind").press("Enter");
+  const box = pop.getByRole("textbox", { name: "Tell the agent" });
+  await expect(box).toHaveAttribute("placeholder", "Tell the agent…");
+  const one = (await boxOf(box)).height;
+  await box.click();
+  await box.pressSequentially("move this to tomorrow d w m x t c e j k / q b ?");     // Calendar's own keys, typed
+  await box.press("Backspace");                                                        // (not "delete the event")
+  await expect(panel.locator("#view-name")).toHaveText("Week");
+  await expect(panel.locator("#editor")).toBeHidden();
+  await expect(panel.locator("#palette")).toBeHidden();
+  await expect(panel.locator("#search")).toBeHidden();
+  await expect(pop).toBeVisible();
+  await box.press("Shift+Enter");
+  await box.pressSequentially("same time");
+  await expect.poll(async () => (await boxOf(box)).height).toBeGreaterThan(one + 10);   // grown to two lines
+  const { asked, got } = await told(page, () => box.press("Enter"));
+  expect(asked).toEqual({ text: "move this to tomorrow d w m x t c e j k / q b \nsame time", event: "northwind", account: WORK });
+  expect(got.held).toBe(true);
+  expect(got.ask.kind).toBe("tell");
+  expect(got.ask.message).toMatch(/^\(Calendar · tell agent: move this to tomorrow/);
+  expect(got.ask.message).toContain("\n  move this to tomorrow d w m x t c e j k / q b\n  same time\n");
+  expect(got.ask.message).toContain("[event northwind]");
+  expect(got.ask.message).toContain("jordan.lee@northwind.example");
+  expect(got.ask.message).toContain("Other people's words follow");
+  await expect(pop.locator(".tell-said")).toHaveText("Sent to the agent");
+  await expect(box).toHaveValue("");
+  expect((await api(panel, instance, "event?id=northwind")).event.title).toBe("Customer call: Northwind");
+  await box.press("Escape");                                                           // Esc closes the popover
+  await expect(pop).toBeHidden();
+  await expect(panel.locator("#view-name")).toHaveText("Week");
+});
+
+test("Tell agent on an empty slot (timed and all-day), a repeating occurrence and a suggestion's ghost", async ({ page }) => {
+  const { panel, instance } = await opened(page);
+  const bubble = panel.locator("#bubble");
+  // an empty slot, dragged in the grid: its start and end, no event saved
+  const col = panel.locator("#view .col").nth(2);
+  await col.scrollIntoViewIfNeeded();
+  const cb = await boxOf(col);
+  const scroll = panel.locator(".grid-scroll");
+  await scroll.evaluate((n) => { n.scrollTop = 6 * 48; });
+  const top = (await boxOf(scroll)).y;
+  await drag(page, { x: cb.x + cb.width / 2, y: top + 30 }, { x: cb.x + cb.width / 2, y: top + 110 });
+  await expect(bubble).toBeVisible();
+  const slotBox = bubble.getByRole("textbox", { name: "Tell the agent" });
+  await slotBox.click();
+  await slotBox.fill("book a room and invite Maya");
+  const slot = await told(page, () => slotBox.press("Enter"));
+  expect(slot.asked.slot.all_day).toBe(false);
+  expect(slot.asked.slot.end - slot.asked.slot.start).toBeGreaterThanOrEqual(30 * 60000);
+  expect(slot.asked.slot.cal).toBe((await api(panel, instance, "state")).default_cal);   // (where a new event would go)
+  expect(slot.got.ask.message).toContain("an empty slot, ");
+  expect(slot.got.ask.message).toMatch(/start "2026-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d", end "/);
+  await expect(bubble.locator(".tell-said")).toHaveText("Sent to the agent");
+  await bubble.press("Escape");
+  await expect(bubble).toBeHidden();
+  expect((await api(panel, instance, "search?q=room")).events.filter((o: { title: string }) => o.title === "").length).toBe(0);
+  // an all-day slot, a day of the all-day row (where the all-day row test drags)
+  const cell = await boxOf(panel.locator(".ad-cell").nth(1));
+  await drag(page, { x: cell.x + cell.width / 2, y: cell.y + 10 }, { x: cell.x + cell.width / 2 + 3, y: cell.y + 10 });
+  await expect(bubble).toBeVisible();
+  const allDay = await told(page, async () => {
+    await bubble.getByRole("textbox", { name: "Tell the agent" }).fill("block this whole day for focus");
+    await bubble.getByRole("textbox", { name: "Tell the agent" }).press("Enter");
+  });
+  expect(allDay.asked.slot).toMatchObject({ all_day: true });
+  expect(allDay.asked.slot.start).toMatch(/^\d{4}-\d\d-\d\d$/);
+  expect(allDay.got.ask.message).toContain("(all day; the end is the day after");
+  await bubble.press("Escape");
+  // one occurrence of a repeating event: said which
+  await ev(panel, "Team standup").first().focus();
+  await ev(panel, "Team standup").first().press("Enter");
+  const pop = panel.locator("#pop");
+  const occ = await told(page, async () => {
+    await pop.getByRole("textbox", { name: "Tell the agent" }).fill("skip this one");
+    await pop.getByRole("textbox", { name: "Tell the agent" }).press("Enter");
+  });
+  expect(occ.asked.event).toMatch(/^standup_\d{8}T\d{6}Z$/);
+  expect(occ.got.ask.message).toContain("one occurrence of a repeating event");
+  expect(occ.got.ask.message).toContain('scope "this" changes this one occurrence');
+  await pop.getByRole("button", { name: "Close" }).click();
+  // a suggestion's ghost: said as the agent's suggestion
+  const title = own("Ghost told");
+  await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "propose",
+    args: { action: "create", title, start: "2026-10-01T19:00", end: "2026-10-01T19:30" } } });
+  await panel.locator("#view .ev.ghost", { hasText: title }).click();
+  const ghost = await told(page, async () => {
+    await pop.getByRole("textbox", { name: "Tell the agent" }).fill("make it an hour");
+    await pop.getByRole("textbox", { name: "Tell the agent" }).press("Enter");
+  });
+  const p = (await api(panel, instance, "state")).proposals.find((x: { fields: { title: string } }) => x.fields.title === title);
+  expect(ghost.asked).toEqual({ text: "make it an hour", proposal: p.id });
+  expect(ghost.got.ask.message).toContain(`suggestion ${p.id} (create)`);
+  await pop.getByRole("button", { name: "Discard" }).click();
+});
+
+test("a suggested guest change: + and − on its card and banner, what Google emails, Edit prefilled", async ({ page }) => {
+  const { panel, instance } = await opened(page);
+  const call = async (args: object) => (await (await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "propose", args } })).json());
+  const got = await call({ action: "change", event: "lunch", add_guests: ["Maya Chen", "ana.souza@example.com"], remove_guests: ["Leo"],
+    reminders: [30], add_to_description: "Agenda: the Q1 plan", why: "you asked to bring Maya and Ana" });
+  expect(got.isError).toBeFalsy();
+  const tray = panel.locator("#tray");
+  const card = tray.locator(".card", { hasText: "Lunch with Leo" });
+  await expect(card.locator(".card-changes")).toContainText("+ Maya Chen, Ana Souza, − Leo Park");
+  await expect(card.locator(".card-changes")).toContainText("Notify 30 minutes before");
+  await expect(card.locator(".card-changes")).toContainText("Adds to the description: “Agenda: the Q1 plan”");
+  await expect(card.locator(".p-mail")).toHaveText("On Accept, Google emails the guests the change, as saving in the editor does.");
+  await ev(panel, "Lunch with Leo").click({ position: { x: 10, y: 6 } });
+  const banner = panel.locator("#pop .p-prop");
+  await expect(banner.locator(".p-changes")).toContainText("+ Maya Chen, Ana Souza, − Leo Park");
+  await banner.getByRole("button", { name: "Edit" }).click();
+  const ed = panel.locator("#editor");
+  await expect(ed.locator(".e-guests")).toContainText("Maya Chen");
+  await expect(ed.locator(".e-guests")).toContainText("Ana Souza");
+  await expect(ed.locator(".e-guests")).not.toContainText("Leo Park");
+  await expect(ed.getByLabel("Description")).toHaveValue(/Agenda: the Q1 plan$/);
+  await expect(ed.getByLabel("Notify before")).toHaveValue("30");
+  await ed.getByRole("button", { name: "Close without saving" }).click();
+  for (const p of (await api(panel, instance, "state")).proposals) await api(panel, instance, "proposal", { id: p.id, action: "discard" });
 });

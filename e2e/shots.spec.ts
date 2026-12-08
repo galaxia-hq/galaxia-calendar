@@ -54,8 +54,10 @@ for (const theme of ["light", "dark"])
       }
       await panel.locator("#view .ev", { hasText: "Design review" }).first().click();
       await expect(panel.locator("#pop")).toBeVisible();
+      await panel.locator("#pop").getByRole("textbox", { name: "Tell the agent" }).fill("move this to tomorrow, same time");
       await page.waitForTimeout(300);
       await pane(page).screenshot({ path: `${DIR}/calendar-popover-${theme}.png` });
+      await panel.locator("#pop").getByRole("textbox", { name: "Tell the agent" }).fill("");
       await panel.locator("#pop").getByRole("button", { name: "Close" }).click();
       await panel.locator("#view .ev", { hasText: "Team dinner" }).first().click();       // the event both accounts have
       await expect(panel.locator("#pop")).toBeVisible();
@@ -86,6 +88,33 @@ for (const theme of ["light", "dark"])
       await page.waitForTimeout(300);
       await pane(page).screenshot({ path: `${DIR}/calendar-suggestion-${theme}.png` });
       await panel.locator("#tray").getByRole("button", { name: "Discard" }).click();
+      // an agent's change to an event's guests and details: listed on its card and on the event's banner
+      await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "propose",
+        args: { action: "change", event: "lunch", add_guests: ["Maya Chen"], remove_guests: ["Leo"], reminders: [30],
+          add_to_description: "Agenda: the Q1 plan", why: "You asked to bring Maya instead of Leo" } } });
+      await expect(panel.locator("#tray .card-changes")).toBeVisible();
+      await panel.locator("#view .ev", { hasText: "Lunch with Leo" }).first().click({ position: { x: 10, y: 6 } });
+      await expect(panel.locator("#pop .p-prop")).toBeVisible();
+      await page.waitForTimeout(300);
+      await pane(page).screenshot({ path: `${DIR}/calendar-change-${theme}.png` });
+      await panel.locator("#pop .p-prop").getByRole("button", { name: "Discard" }).click();
+      await panel.locator("#toasts .toast-x").click();
+      await page.waitForTimeout(1000);                                   // (the grid drawn again after the discard)
+      // an empty slot's bubble: Save, and "Tell the agent…"
+      const col = panel.locator("#view .col").nth(3);
+      const cb = (await col.boundingBox())!;
+      const scroll = panel.locator(".grid-scroll");
+      await scroll.evaluate((n) => { n.scrollTop = 8 * 48; });
+      const top = (await scroll.boundingBox())!.y;
+      await page.mouse.move(cb.x + cb.width / 2, top + 6 * 48 + 4);
+      await page.mouse.down();
+      await page.mouse.move(cb.x + cb.width / 2, top + 7 * 48 + 4, { steps: 6 });
+      await page.mouse.up();
+      await expect(panel.locator("#bubble")).toBeVisible();
+      await panel.locator("#bubble").getByRole("textbox", { name: "Tell the agent" }).fill("book a room and invite Maya");
+      await page.waitForTimeout(300);
+      await pane(page).screenshot({ path: `${DIR}/calendar-slot-${theme}.png` });
+      await panel.locator("#bubble").press("Escape");
       await panel.locator("#quick-input").fill("Lunch with Maya Fri 1pm at Nopa");
       await panel.locator("#quick-input").press("Enter");
       await expect(panel.locator("#bubble")).toBeVisible();
