@@ -2,7 +2,7 @@
 // S.events (the occurrences of the range shown, as the backend gives them) with the user's changes not yet confirmed
 // (S.pending) and the agents' proposals as ghost events. Dragging in the grid creates, moves and resizes events; each
 // asks for a quick "Save" first (A.bubble).
-import { A, S, $, at, el, icon, keep, narrow, now, today } from "./state.js";
+import { A, S, $, accountName, accountOf, at, el, icon, keep, mark, narrow, now, today } from "./state.js";
 import { columns, lanes, snap } from "./layout.js";
 import {
   addDays, addMonths, dayLabel, dayOf, daysBetween, gmtLabel, minutesOf, monthGrid, spanLabel, startOfWeek,
@@ -49,12 +49,13 @@ export function title() {
 
 const shownCals = () => new Set(S.calendars.filter((c) => c.shown).map((c) => c.id));
 
-/** The occurrences to draw: the backend's, with the user's pending changes, those just made, and proposals. */
+/** The occurrences to draw: the backend's, with the user's pending changes, those just made, and proposals. An
+ * event two accounts share is one occurrence (its copies), drawn if any copy's calendar is shown. */
 export function drawn() {
   const cals = shownCals();
   const out = [];
   for (const o of S.events) {
-    if (!cals.has(o.cal)) continue;
+    if (!cals.has(o.cal) && !(o.copies || []).some((x) => cals.has(x.cal))) continue;
     const p = S.pending.get(o.id);
     if (p && p.gone) continue;
     out.push(p ? { ...o, ...p } : o);
@@ -126,8 +127,16 @@ function evClasses(o) {
 
 function label(o) {
   const t = o.title || "(No title)";
-  if (o.all_day) return `${t}, all day`;
-  return `${t}, ${spanLabel(minutesOf(o.start, S.tz), minutesOf(o.end, S.tz) || DAY_MIN)}${o.location ? `, ${o.location}` : ""}`;
+  const also = (o.accounts || []).length > 1 ? `, in ${o.accounts.map(accountName).join(" and ")}` : "";
+  if (o.all_day) return `${t}, all day${also}`;
+  return `${t}, ${spanLabel(minutesOf(o.start, S.tz), minutesOf(o.end, S.tz) || DAY_MIN)}${o.location ? `, ${o.location}` : ""}${also}`;
+}
+
+/** An event two (or more) of the user's accounts have: a small mark of each account's colour, drawn once. */
+function shared(o) {
+  if ((o.accounts || []).length < 2) return null;
+  return el("span", { class: "ev-accts", title: `In ${o.accounts.map(accountName).join(" and ")}`, "aria-hidden": "true" },
+    ...o.accounts.map((a) => el("span", { class: "acct-dot", style: `--c:${(accountOf(a) || {}).color || "#888"}` })));
 }
 
 /** A timed event's block in a day's column. */
@@ -143,7 +152,9 @@ function block(o, piece) {
     ? [el("span", { class: "ev-line" }, el("span", { class: "ev-title" }, o.title || "(No title)"), `, ${timeLabel(startMin)}`)]
     : [el("span", { class: "ev-title" }, o.title || "(No title)"), el("span", { class: "ev-time" }, time),
       o.location && h > 50 ? el("span", { class: "ev-loc" }, o.location) : null];
-  if (o.ghost || o.quick) kids.unshift(el("span", { class: "ev-spark" }, icon("spark")));
+  if (o.ghost || o.quick) kids.unshift(el("span", { class: "ev-mark" }, mark(14)));
+  const both = shared(o);
+  if (both) kids.push(both);
   return el("div", {
     class: `${evClasses(o)}${short ? " short" : ""}`, role: "button", tabindex: "0", "data-id": o.id,
     "aria-label": label(o) + (o.ghost ? ", suggested by an agent" : ""),
@@ -191,7 +202,7 @@ function drawGrid(box) {
     ...laid.filter((x) => x.lane < showLanes).map((x) => el("div", {
       class: `${evClasses(x.o)} ad-ev${x.cutL ? " cut-l" : ""}${x.cutR ? " cut-r" : ""}`, role: "button", tabindex: "0", "data-id": x.o.id,
       "aria-label": label(x.o), style: `--c:${x.o.color};top:${x.lane * 24 + 2}px;left:calc(${x.first} * 100% / ${n} + 2px);width:calc(${x.last - x.first + 1} * 100% / ${n} - 5px)`,
-    }, x.o.ghost ? el("span", { class: "ev-spark" }, icon("spark")) : null,
+    }, x.o.ghost ? el("span", { class: "ev-mark" }, mark(14)) : null,
     el("span", { class: "ev-title" }, x.o.title || "(No title)"),
     x.o.all_day ? null : el("span", { class: "ev-time" }, ` ${timeLabel(minutesOf(x.o.start, S.tz))}`))));
   if (!open && most > 3) {
@@ -602,10 +613,10 @@ function scheduleRow(o, d) {
     when = a === 0 && b === DAY_MIN ? "All day" : spanLabel(a, b);
   }
   return el("div", { class: `s-ev ${evClasses(o).replace(/\bev\b/, "")}`, role: "button", tabindex: "0", "data-id": o.id, "aria-label": label(o) },
-    el("span", { class: "s-dot", style: `--c:${o.color}` }, o.ghost ? icon("spark") : null),
+    o.ghost ? el("span", { class: "s-dot s-mark" }, mark(16)) : el("span", { class: "s-dot", style: `--c:${o.color}` }),
     el("span", { class: "s-when" }, when),
     el("span", { class: "s-title" }, o.title || "(No title)",
-      o.location ? el("span", { class: "s-loc" }, ` · ${o.location}`) : null));
+      o.location ? el("span", { class: "s-loc" }, ` · ${o.location}`) : null, shared(o)));
 }
 
 // -- search results

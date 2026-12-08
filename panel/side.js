@@ -1,7 +1,8 @@
 // Around the views: the bar (Today, previous/next, the title, the view menu), the side column (Create, a mini
-// month, invitations, finding a time with someone, the calendars with their colours), the command palette, the
-// settings, the setup screen (signing in with the user's own Google OAuth client) and the connection's banner.
-import { A, S, $, el, failed, icon, keep, narrow, post, richText, toast, today } from "./state.js";
+// month, invitations, finding a time with someone, the calendars with their colours, grouped by account), the
+// command palette, the settings (the accounts among them), the setup screen (signing in with the user's own Google
+// OAuth client) and the connection's banner, which names an account that can't sync while the others do.
+import { A, S, $, el, failed, icon, keep, multi, narrow, post, richText, toast, today } from "./state.js";
 import { addDays, addMonths, dayLabel, monthGrid, startOfMonth } from "./tz.js";
 import { eff, title as viewTitle } from "./grid.js";
 import { whenText } from "./pop.js";
@@ -82,14 +83,41 @@ export function drawSide() {
   el("span", { class: "meet-ic" }, icon("people")),
   el("input", { id: "meet-input", type: "text", placeholder: S.settings.ai_find_time ? "Find a time: 30 min with Maya…" : "Meet with… (email)" }));
   parts.push(meet);
-  parts.push(el("section", { class: "side-sec" }, el("h3", {}, "My calendars"),
-    ...S.calendars.map((c) => el("label", { class: "calrow", style: `--c:${c.color}` },
-      el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
-      el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")),
-      el("span", { class: "cal-name" }, c.name), !c.writable ? el("span", { class: "cal-ro", title: "Read only" }, icon("lock")) : null))));
+  parts.push(el("section", { class: "side-sec cals" }, el("h3", {}, "My calendars"), ...accountGroups()));
   if (narrow()) parts.push(el("button", { type: "button", class: "btn side-set", onclick: () => { S.sideNarrow = false; drawBar(); drawSide(); openSettings(); } },
     el("span", {}, "Settings")));
   box.replaceChildren(...parts);
+}
+
+/** The calendars, each account a foldable header (its colour, its name and address, its state if it can't sync)
+ * with its calendars under it. */
+function accountGroups() {
+  return S.accounts.map((a) => {
+    const cals = S.calendars.filter((c) => c.account === a.email);
+    const folded = keep.get(`fold:${a.email}`, false);
+    const id = `acct-${a.email.replace(/[^a-z0-9]/gi, "-")}`;
+    const trouble = a.status !== "connected" && a.status !== "connecting";
+    const head = el("button", { type: "button", class: "acct-head", "aria-expanded": String(!folded), "aria-controls": id,
+      title: a.email, onclick: () => { keep.set(`fold:${a.email}`, !folded); drawSide(); } },
+    el("span", { class: "acct-caret", "aria-hidden": "true" }, icon("caret")),
+    el("span", { class: "acct-dot", style: `--c:${a.color}`, "aria-hidden": "true" }),
+    el("span", { class: "acct-names" },
+      a.label ? el("span", { class: "acct-label" }, a.label) : null,
+      el("span", { class: a.label ? "acct-mail" : "acct-label" }, a.pending ? "Connecting a new account…" : a.email)),
+    trouble ? el("span", { class: `acct-state ${a.status}`, title: a.error || "" }, STATE_WORDS[a.status] || a.status) : null);
+    const list = el("div", { class: "acct-cals", id, hidden: folded },
+      ...(cals.length ? cals.map(calRow) : [el("div", { class: "p-sub acct-none" }, a.status === "connected" ? "No calendars" : "Not synced yet")]));
+    return el("div", { class: "acct", "data-account": a.email }, head, list);
+  });
+}
+
+const STATE_WORDS = { offline: "Offline", expired: "Sign in again", error: "Can't sync", off: "Off" };
+
+function calRow(c) {
+  return el("label", { class: "calrow", style: `--c:${c.color}` },
+    el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
+    el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")),
+    el("span", { class: "cal-name" }, c.name), !c.writable ? el("span", { class: "cal-ro", title: "Read only", "aria-label": "Read only" }, icon("lock")) : null);
 }
 
 async function setShown(c, on) {
@@ -147,6 +175,7 @@ export function commands() {
     ["Brief me on today", "B", () => A.go(today(), S.view === "month" || S.view === "schedule" ? "day" : null).then(() => $("brief").querySelector(".btn.ai")?.click())],
     ["Show or hide the calendars", "", () => toggleSide()],
     ["Sync now", "", () => post("sync").then(() => A.load())],
+    ["Add an account", "", () => addAccount()],
     ["Settings", "", () => openSettings()],
   ];
 }
@@ -231,16 +260,20 @@ export function drawSettings() {
   box.replaceChildren(el("div", { class: "set-in" },
     el("div", { class: "e-bar" }, el("button", { type: "button", class: "icon-btn", "aria-label": "Close settings", onclick: closeSettings }, icon("x")),
       el("h1", { class: "set-title" }, "Settings")),
-    sec("Account",
-      line("Google account", el("span", {}, setup.account ? `${setup.name ? `${setup.name} · ` : ""}${setup.account}` : "Not connected"),
-        setup.provider === "sample" ? el("span", { class: "p-sub" }, " (sample calendar)") : null),
-      line("Status", el("span", {}, statusWords(setup))),
-      setup.provider === "google" ? line("", setup.account ? el("button", { type: "button", class: "btn", onclick: async () => {
-        try { await post("disconnect"); await A.loadState(); closeSettings(); } catch (err) { failed(err, "Couldn't sign out"); }
-      } }, "Disconnect Google") : null, setup.status === "expired" ? el("button", { type: "button", class: "btn primary", onclick: signInAgain }, "Sign in again") : null) : null),
-    sec("Calendars shown", ...S.calendars.map((c) => el("label", { class: "calrow", style: `--c:${c.color}` },
-      el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
-      el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")), el("span", { class: "cal-name" }, c.name)))),
+    sec("Accounts", ...accountRows(), el("div", { class: "row wrap" },
+      el("button", { type: "button", class: "btn", onclick: addAccount, disabled: !!setup.signing }, icon("plus"), "Add account"),
+      setup.signing ? el("span", { class: "row p-sub", role: "status" }, el("span", { class: "spin" }), "Waiting for Google…",
+        el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Cancel")) : null,
+      setup.signin_error ? el("span", { class: "err", role: "alert" }, setup.signin_error) : null),
+    S.accounts.length ? line("New events go to", el("select", { "aria-label": "Default account", onchange: (e) => set("default_account", e.target.value) },
+      el("option", { value: "", selected: !s.default_account }, "The account last used"),
+      ...S.accounts.map((a) => el("option", { value: a.email, selected: s.default_account === a.email }, a.label ? `${a.label} (${a.email})` : a.email)))) : null,
+    S.accounts.length ? line("Default calendar", defaultCalSelect(s)) : null),
+    sec("Calendars shown", ...S.accounts.map((a) => el("div", { class: "set-acct" },
+      el("div", { class: "p-strong set-acct-t" }, el("span", { class: "acct-dot", style: `--c:${a.color}`, "aria-hidden": "true" }), a.label || a.email),
+      ...S.calendars.filter((c) => c.account === a.email).map((c) => el("label", { class: "calrow", style: `--c:${c.color}` },
+        el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
+        el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")), el("span", { class: "cal-name" }, c.name)))))),
     sec("View",
       line("Week starts on", sel("week_start", [[0, "Sunday"], [1, "Monday"], [6, "Saturday"]], "Week starts on", Number)),
       line("Time zone", el("select", { "aria-label": "Time zone", onchange: (e) => set("timezone", e.target.value) },
@@ -269,11 +302,103 @@ export function drawSettings() {
   box.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSettings(); } };
 }
 
+const ACCOUNT_COLORS = [["#1a73e8", "Blue"], ["#0b8043", "Green"], ["#8e24aa", "Purple"], ["#e8710a", "Orange"],
+  ["#d81b60", "Pink"], ["#3f51b5", "Indigo"], ["#00897b", "Teal"], ["#616161", "Gray"]];
+
+/** Each account in the settings: its colour, its name (editable), its address and state, and Sign in again /
+ * Remove. */
+function accountRows() {
+  return S.accounts.map((a) => {
+    const name = el("input", { type: "text", class: "acct-name", value: a.label, placeholder: a.name || "Name, such as Work", "aria-label": `Name of ${a.email}`, maxlength: "40",
+      onchange: (e) => setAccount(a, { label: e.target.value }),
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } } });
+    const colors = ACCOUNT_COLORS.some(([v]) => v === a.color) ? ACCOUNT_COLORS : [[a.color, "Custom"], ...ACCOUNT_COLORS];
+    const color = el("select", { class: "e-color acct-color", "aria-label": `Colour of ${a.label || a.email}`, style: `--c:${a.color}`,
+      onchange: (e) => setAccount(a, { color: e.target.value }) }, ...colors.map(([v, t]) => el("option", { value: v, selected: v === a.color }, t)));
+    return el("div", { class: "acct-row", "data-account": a.email },
+      el("span", { class: "acct-dot lg", style: `--c:${a.color}`, "aria-hidden": "true" }),
+      el("div", { class: "acct-who" }, name, el("div", { class: "p-sub" }, a.pending ? "Connecting…" : a.email, " · ", statusWords(a))),
+      el("div", { class: "row wrap acct-acts" }, color,
+        S.setup && S.setup.provider === "google" && (a.status === "expired" || a.status === "error") ?
+          el("button", { type: "button", class: "btn primary sm", onclick: () => signInAgain(a.email) }, "Sign in again") : null,
+        el("button", { type: "button", class: "btn sm", onclick: () => removeAccount(a) }, "Remove")));
+  });
+}
+
+function defaultCalSelect(s) {
+  const acct = s.default_account || "";
+  const cals = S.calendars.filter((c) => c.writable && (!acct || c.account === acct));
+  return el("select", { "aria-label": "Default calendar", onchange: (e) => set("default_calendar", e.target.value) },
+    el("option", { value: "", selected: !s.default_calendar }, acct ? "Its primary calendar" : "That account's primary calendar"),
+    ...(acct ? cals.map((c) => el("option", { value: c.id, selected: s.default_calendar === c.id }, c.name))
+      : S.accounts.map((a) => el("optgroup", { label: a.label || a.email }, ...cals.filter((c) => c.account === a.email).map((c) =>
+        el("option", { value: c.id, selected: s.default_calendar === c.id }, c.name))))));
+}
+
+async function setAccount(a, changes) {
+  try {
+    await post("account", { email: a.email, ...changes });
+    await A.loadState();
+    A.renderView();
+  } catch (err) {
+    failed(err, "Couldn't change the account");
+    drawSettings();
+  }
+}
+
+/** Another account: Google's consent page with the client kept (the sample: its next made-up account). With no
+ * client kept yet, the setup screen asks for it. */
+export async function addAccount() {
+  try {
+    const r = await post("signin", { client: null });
+    if (r.url) openConsent(r.url);
+    else if (r.added) toast(`Added ${r.added}`);
+    await A.loadState();
+    A.load();
+  } catch (err) {
+    failed(err, "Couldn't add an account");
+  }
+}
+
+async function cancelSignIn() {
+  try { await post("cancel_signin"); } catch { /* over already */ }
+  await A.loadState();
+}
+
+function removeAccount(a) {
+  const box = $("modal");
+  const finish = async (yes) => {
+    box.hidden = true;
+    box.replaceChildren();
+    if (!yes) { box.dataset.back && document.querySelector(box.dataset.back)?.focus(); return; }
+    try {
+      await post("remove_account", { email: a.email });
+      toast(`Removed ${a.label || a.email}`);
+      await A.loadState();
+      A.load();
+    } catch (err) {
+      failed(err, "Couldn't remove the account");
+    }
+  };
+  box.replaceChildren(el("div", { class: "modal-in", role: "alertdialog", "aria-labelledby": "rm-t" },
+    el("h2", { id: "rm-t" }, `Remove ${a.label || a.email}?`),
+    el("p", { class: "p-sub" }, `Its calendars leave Calendar, and its sign-in and the copy kept here are deleted. Nothing changes in Google; you can add the account again.`),
+    el("div", { class: "b-actions" },
+      el("button", { type: "button", class: "btn", onclick: () => finish(false) }, "Cancel"),
+      el("button", { type: "button", class: "btn primary danger", onclick: () => finish(true) }, "Remove"))));
+  box.hidden = false;
+  box.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } };
+  box.querySelector(".btn.danger").focus();
+}
+
 function statusWords(setup) {
   const word = { connected: "Connected", connecting: "Connecting…", offline: "Offline", expired: "Sign-in expired", error: "Can't sync",
     "signing-in": "Waiting for Google…", off: "Not connected" }[setup.status] || setup.status || "";
-  return word + (setup.last_sync ? ` · synced ${window.agKit.ago(setup.last_sync)}` : "");
+  return word + (setup.last_sync ? ` · synced ${ago(setup.last_sync)}` : "");
 }
+
+/** How long ago a moment of the backend's clock was (seconds), on that clock (a test platform's may be held). */
+const ago = (t) => window.agKit.ago(t - S.skew / 1000);
 
 // -- the connection: its banner, and the setup screen
 
@@ -281,19 +406,23 @@ export function drawBanner() {
   const box = $("banner");
   const s = S.setup || {};
   let kids = null;
-  if (s.status === "offline") kids = [el("span", {}, `Offline · showing your calendar as of ${window.agKit.ago(s.last_sync) || "the last sync"}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
-  else if (s.status === "expired" && S.calendars.length) kids = [el("span", {}, "Your Google sign-in expired. Calendar can't sync until you sign in again."), el("button", { type: "button", class: "btn primary sm", onclick: signInAgain }, "Sign in again")];
-  else if (s.status === "error") kids = [el("span", {}, `Can't sync: ${s.error}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
-  else if (s.status === "signing-in" && S.calendars.length) kids = [el("span", {}, "Finish signing in to Google in your browser…")];
-  box.className = `banner ${s.status || ""}`;
+  const bad = S.accounts.filter((a) => ["offline", "expired", "error"].includes(a.status));
+  const who = (a) => (multi() ? `${a.label || a.email}: ` : "");
+  const one = bad[0];
+  if (one && one.status === "offline") kids = [el("span", {}, `${who(one)}Offline · showing ${multi() ? "its" : "your"} calendar as of ${(one.last_sync && ago(one.last_sync)) || "the last sync"}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
+  else if (one && one.status === "expired" && S.calendars.length) kids = [el("span", {}, multi() ? `${who(one)}the Google sign-in expired. Its calendars can't sync until you sign in again.` : "Your Google sign-in expired. Calendar can't sync until you sign in again."), el("button", { type: "button", class: "btn primary sm", onclick: () => signInAgain(one.email) }, "Sign in again")];
+  else if (one && one.status === "error") kids = [el("span", {}, `${who(one)}Can't sync: ${one.error}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
+  else if (s.signing && S.calendars.length) kids = [el("span", {}, "Finish signing in to Google in your browser…"), el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Cancel")];
+  if (kids && bad.length > 1) kids.splice(1, 0, el("span", { class: "p-sub" }, `and ${bad.length - 1} more in settings`));
+  box.className = `banner ${(one || {}).status || ""}`;
   if (!kids) { box.hidden = true; box.replaceChildren(); return; }
   box.replaceChildren(...kids);
   box.hidden = false;
 }
 
-async function signInAgain() {
+async function signInAgain(email = "") {
   try {
-    const r = await post("signin", { client: null });
+    const r = await post("signin", { client: null, hint: email || "" });
     openConsent(r.url);
     await A.loadState();
   } catch (err) {
@@ -318,24 +447,32 @@ const STEPS = [
 export function drawSetup() {
   const box = $("setup");
   const s = S.setup || {};
-  const need = s.provider === "google" && (!S.calendars.length) && s.status !== "connected" && s.status !== "connecting";
+  const need = !!S.setup && !S.accounts.length;
   $("body").hidden = need;
   $("app").classList.toggle("in-setup", need);
   if (!need) { box.hidden = true; box.replaceChildren(); return; }
   box.hidden = false;
-  if (s.status === "signing-in") {
+  if (s.provider !== "google") {                      // (the sample, every made-up account removed)
+    box.replaceChildren(el("div", { class: "setup-in" },
+      el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("cal")),
+      el("h2", {}, "No accounts"),
+      el("p", {}, "This is the sample calendar. Add one of its made-up accounts to see it again."),
+      el("div", { class: "row" }, el("button", { type: "button", class: "btn primary", onclick: addAccount }, "Add a sample account"))));
+    return;
+  }
+  if (s.signing) {
     box.replaceChildren(el("div", { class: "setup-in" },
       el("h2", {}, "Finish signing in in your browser"),
       el("p", {}, "Google's sign-in page opened in a browser tab. Choose your account and allow Calendar access; this panel connects by itself."),
       S.consentUrl ? el("p", {}, el("a", { href: S.consentUrl, target: "_blank", rel: "noopener" }, "Open Google's sign-in page again")) : null,
       el("div", { class: "row" }, el("span", { class: "spin" }), el("span", { class: "p-sub" }, "Waiting for Google…")),
-      el("button", { type: "button", class: "link-btn", onclick: () => { S.setup.status = "off"; drawSetup(); } }, "Start over")));
+      el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Start over")));
     return;
   }
   let pasted = "";
   const area = el("textarea", { rows: "4", class: "mono", placeholder: '{"installed": {"client_id": "…", "client_secret": "…", …}}', "aria-label": "Your OAuth client's JSON",
     oninput: (e) => { pasted = e.target.value; err.textContent = ""; } });
-  const err = el("div", { class: "err", role: "alert" }, s.error || "");
+  const err = el("div", { class: "err", role: "alert" }, s.signin_error || s.error || "");
   const go = el("button", { type: "button", class: "btn primary google", onclick: async () => {
     go.disabled = true;
     try {
@@ -357,13 +494,13 @@ export function drawSetup() {
   });
   box.replaceChildren(el("div", { class: "setup-in" },
     el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("cal")),
-    el("h2", {}, s.status === "expired" ? "Sign in to Google again" : "Connect your Google Calendar"),
+    el("h2", {}, "Connect your Google Calendar"),
     el("p", {}, "Calendar talks to Google with an OAuth client of your own, so your calendar goes only between this computer and Google. Making one takes a few minutes, once."),
     el("ol", { class: "steps" }, ...STEPS.map(([t, href, sub]) => el("li", {},
       el("a", { href, target: "_blank", rel: "noopener noreferrer" }, t), el("div", { class: "p-sub" }, sub)))),
     s.has_client ? el("p", { class: "p-sub" }, "Your client is kept from before: sign in with it, or paste a new one.") : null,
     drop, err, el("div", { class: "row" }, go),
-    el("p", { class: "p-sub" }, richText("Calendar asks only for Google Calendar access. Your client and sign-in stay in Calendar's data folder on this computer; Disconnect in settings deletes them."))));
+    el("p", { class: "p-sub" }, richText("Calendar asks only for Google Calendar access. Your client and sign-ins stay in Calendar's data folder on this computer; removing an account in settings deletes its sign-in. You can add more accounts (work and personal) from settings once one is connected."))));
 }
 
-Object.assign(A, { drawBar, drawSide, toggleSide, openPalette, openSettings, closeSettings, drawSettings, drawBanner, drawSetup, openViewMenu, signInAgain });
+Object.assign(A, { drawBar, drawSide, toggleSide, openPalette, openSettings, closeSettings, drawSettings, drawBanner, drawSetup, openViewMenu, signInAgain, addAccount });

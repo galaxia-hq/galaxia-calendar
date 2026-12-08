@@ -2,7 +2,7 @@
 // words (read here at once when it can be, else asked of the agent), the agents' suggestions waiting for the user
 // (the tray, and ghost events in the grid), finding a time with AI, the daily brief at the top of Day and Week, and
 // a shimmer wherever the AI is working.
-import { A, S, $, at, el, failed, get, icon, keep, now, nowMinutes, post, richText, toast, today } from "./state.js";
+import { A, S, $, accountName, at, calendarOf, el, failed, get, icon, keep, mark, multi, now, nowMinutes, post, richText, toast, today } from "./state.js";
 import { addDays, dayLabel, dayOf, minutesOf } from "./tz.js";
 import { parseQuick } from "./quickadd.js";
 import { describe } from "./rrule.js";
@@ -112,12 +112,12 @@ export function drawTray() {
     if (groups.has(a.id)) continue;
     const what = a.kind === "quick_add" ? `Reading “${a.text}”` : `Finding a time: “${a.text}”`;
     if (a.reply) {
-      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, icon("spark"), "Calendar agent"),
+      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), "Calendar agent"),
         el("div", { class: "card-t" }, a.kind === "quick_add" ? `“${a.text}”` : `Find a time: “${a.text}”`),
         el("div", { class: "card-why" }, richText(a.reply)),
         el("div", { class: "row" }, el("button", { type: "button", class: "btn", onclick: () => drop(a) }, "Dismiss"))));
     } else if (a.stale) {
-      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, icon("spark"), "Calendar agent"),
+      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), "Calendar agent"),
         el("div", { class: "card-t" }, what), el("div", { class: "p-sub" }, "No answer yet."),
         el("div", { class: "row" },
           el("button", { type: "button", class: "btn", onclick: async () => { await drop(a); a.kind === "quick_add" ? post("ask", { kind: "quick_add", text: a.text }).then(A.loadState) : findTimeAI(a.text); } }, "Ask again"),
@@ -132,7 +132,7 @@ export function drawTray() {
     const a = S.asks.find((x) => x.id === key);
     const slots = list.length > 1 || (a && a.kind === "find_time");
     if (slots) {
-      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, icon("spark"), list[0].by || "An agent"),
+      cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), list[0].by || "An agent"),
         el("div", { class: "card-t" }, a ? `Times for “${a.text}”` : `${list.length} suggested times`),
         el("div", { class: "slots" }, ...list.map((p) => el("div", { class: "slot" },
           el("button", { type: "button", class: "chip", onclick: () => focusProposal(p), title: p.why || "" }, proposalWords(p)),
@@ -148,11 +148,12 @@ export function drawTray() {
     const p = list[0];
     const f = p.fields || {};
     cards.push(el("div", { class: "card" },
-      el("div", { class: "card-k" }, icon("spark"), `${p.by || "An agent"} suggests`),
+      el("div", { class: "card-k" }, mark(16), `${p.by || "An agent"} suggests`),
       el("button", { type: "button", class: "card-t linkish", onclick: () => focusProposal(p) },
         p.action === "create" ? `${f.title || "(No title)"} · ${proposalWords(p)}` : p.action === "change" && f.start !== undefined
           ? `Move “${p.target_title || "(No title)"}” to ${proposalWords(p)}` : proposalWords(p)),
       p.why ? el("div", { class: "card-why" }, p.why) : null,
+      multi() && p.action === "create" && calendarOf(p.cal) ? el("div", { class: "p-sub" }, `To ${calendarOf(p.cal).name} · ${accountName(p.account)}`) : null,
       el("div", { class: "row" },
         el("button", { type: "button", class: "btn primary sm", onclick: () => settle(p, "accept") }, "Accept"),
         p.action === "create" || p.action === "change" ? el("button", { type: "button", class: "btn sm", onclick: () => editProposal(p) }, "Edit") : null,
@@ -226,14 +227,14 @@ export function drawBrief() {
   const toggle = () => { keep.set(`brief-folded:${b.note ? "note" : "facts"}`, !folded); drawBrief(); };
   const head = el("div", { class: "brief-head" },
     el("button", { type: "button", class: "brief-tog", "aria-expanded": String(open), disabled: !hasBody, onclick: toggle },
-      el("span", { class: "brief-ic" }, icon("spark")),
+      el("span", { class: "brief-ic" }, mark(18)),
       el("span", { class: "brief-t" }, d === today() ? "Your day" : dayLabel(d, { weekday: "long" }),
         el("span", { class: "p-sub" }, ` · ${dayLabel(d, { weekday: "short", month: "short", day: "numeric" })}`)),
       b.note && !open ? el("span", { class: "brief-peek" }, b.note.text.split("\n").find((x) => x.trim())?.replace(/^\s*[-•*]\s*/, "") || "") : null,
       !b.note && chips.length ? el("span", { class: "facts-chips" }, ...chips) : null,
       !b.note && !chips.length && !waiting ? el("span", { class: "p-sub" }, "No conflicts, and every meeting has an agenda or a link") : null),
     waiting ? el("span", { class: "brief-busy", role: "status" }, el("span", { class: "spin" }), "Writing your brief…") :
-      S.settings.ai_brief ? el("button", { type: "button", class: "btn ai sm", onclick: () => askBrief(d) }, icon("spark"), b.note ? "Again" : "Brief me") : null,
+      S.settings.ai_brief ? el("button", { type: "button", class: "btn ai sm", onclick: () => askBrief(d) }, mark(18), b.note ? "Again" : "Brief me") : null,
     hasBody ? el("button", { type: "button", class: `icon-btn sm brief-caret${open ? " open" : ""}`, "aria-label": open ? "Fold the brief" : "Unfold the brief", onclick: toggle }, icon("caret")) : null);
   let body = null;
   if (open) {

@@ -2,7 +2,7 @@
 // with AI done by agents that propose and never write. It connects with the panel kit (Galaxia.connect()), reads the
 // backend's routes (galaxia.request), and follows what the backend tells it (ui.onMessage). Keys act only when focus
 // isn't in a text field; Esc and ⌘ keys it doesn't use go on to the page.
-import { A, G, S, $, at, failed, get, icon, keep, now, post, toast, today } from "./state.js";
+import { A, G, S, $, at, failed, get, icon, keep, mark, now, post, toast, today } from "./state.js";
 import { addDays, dayOf } from "./tz.js";
 import { eff, render, span, step, tickNow } from "./grid.js";
 import "./pop.js";
@@ -23,7 +23,9 @@ export async function loadState() {
     const st = await get("state");
     S.setup = st.setup;
     S.settings = st.settings;
+    S.accounts = st.accounts || [];
     S.calendars = st.calendars;
+    S.defaultCal = st.default_cal || "";
     S.tz = st.tz || "UTC";
     S.skew = Math.round(st.now * 1000 - Date.now());
     S.asks = st.asks;
@@ -189,7 +191,7 @@ $("search-btn").append(icon("search"));
 $("settings-btn").append(icon("gear"));
 $("quick-btn").append(icon("plus"));
 $("view-btn").append(icon("caret"));
-document.querySelector(".quick-icon").append(icon("spark"));
+document.querySelector(".quick-icon").append(mark(16));
 document.querySelector(".brand-mark").append(icon("cal"));
 $("menu-btn").onclick = toggleSide;
 $("today-btn").onclick = () => go(today());
@@ -290,7 +292,13 @@ document.addEventListener("pointerdown", (e) => {
 
 galaxia.ui.onMessage((m) => {
   if (!m || typeof m !== "object") return;
-  if (m.kind === "status") { S.setup = m.setup; A.drawSetup(); A.drawBanner(); A.drawSettings(); if (m.setup.status === "connected") loadState().then(load); }
+  if (m.kind === "status") {
+    const was = S.setup && S.setup.status;
+    S.setup = m.setup;
+    if (m.accounts) S.accounts = m.accounts;
+    A.drawSetup(); A.drawBanner(); A.drawSettings(); drawSide();
+    if (m.setup.status === "connected" && was !== "connected") loadState().then(load);
+  } else if (m.kind === "accounts") loadState().then(load);
   else if (m.kind === "synced") { if (S.setup) S.setup.last_sync = m.at; if (m.changed) { loadState(); load(); } }
   else if (m.kind === "changed") { load(); loadState(); }
   else if (m.kind === "settings") { S.settings = m.settings; renderAll(); load(); }
@@ -337,7 +345,8 @@ new ResizeObserver(() => {
 Object.assign(A, {
   load, loadState, renderAll, go, setView, step: (d) => go(step(d)), viewChanged, openFound, openSearch, closeAll, focusQuick, editSelected, deleteSelected,
   span: () => span(),
-  defaultCalendar: () => (S.calendars.find((c) => c.primary && c.writable) || S.calendars.find((c) => c.writable) || {}).id || "",
+  defaultCalendar: () => (S.calendars.some((c) => c.id === S.defaultCal && c.writable) ? S.defaultCal : "") ||
+    (S.calendars.find((c) => c.primary && c.writable) || S.calendars.find((c) => c.writable) || {}).id || "",
   defaultColor: () => (S.calendars.find((c) => c.id === A.defaultCalendar()) || {}).color || "#039be5",
 });
 

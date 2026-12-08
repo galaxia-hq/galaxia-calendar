@@ -4,8 +4,8 @@
 import { dayOf, minutesOf, zoned } from "./tz.js";
 
 export const S = {
-  setup: null, settings: {}, calendars: [], tz: "UTC", skew: 0, asks: [], proposals: [], invitations: [],
-  attached: [], agent: {}, connected: false,
+  setup: null, settings: {}, accounts: [], calendars: [], defaultCal: "", tz: "UTC", skew: 0, asks: [], proposals: [],
+  invitations: [], attached: [], agent: {}, connected: false,
   view: "week", date: "", events: [], prep: new Set(), range: null, loading: false,
   pop: null, sel: "", search: null, brief: null, width: 1200, mode: "whole",
   pending: new Map(),     // optimistic changes not yet confirmed: id -> {start, end, day0, day1, all_day} | {gone}
@@ -51,7 +51,6 @@ export const SVG = {
   cal: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" stroke-linecap="round"/></svg>',
   video: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="6.5" width="12" height="11" rx="2"/><path d="M15.5 10.5l5-3v9l-5-3z"/></svg>',
   repeat: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 01-3 3H4"/></svg>',
-  spark: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l1.9 5.6 5.6 1.9-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9z"/><path d="M19 15l.9 2.1 2.1.9-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" opacity=".7"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   q: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9.2 9a3 3 0 115 2.2c-.9.7-2.2 1.3-2.2 2.8"/><circle cx="12" cy="18" r=".6" fill="currentColor"/></svg>',
   caret: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>',
@@ -62,6 +61,12 @@ export const SVG = {
   palette: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.5a8.5 8.5 0 100 17c1.3 0 1.8-.8 1.8-1.6 0-1.3-1.4-1.8-.6-2.9.6-.8 2-.6 3.6-.6 2.3 0 3.7-1.6 3.7-3.6 0-4.6-3.8-8.3-8.5-8.3z"/><circle cx="7.5" cy="11" r="1.1" fill="currentColor"/><circle cx="10" cy="7.5" r="1.1" fill="currentColor"/><circle cx="14.5" cy="7.5" r="1.1" fill="currentColor"/></svg>',
   undo: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 010 12h-1"/></svg>',
 };
+
+/** Galaxia's mark, where AI is shown: its own picture, at the size of the line it sits in (never recoloured). */
+export function mark(size = 16, cls = "") {
+  return el("img", { src: "galaxia.svg", class: `gx${cls ? ` ${cls}` : ""}`, width: String(size), height: String(size),
+    alt: "", "aria-hidden": "true", draggable: "false" });
+}
 
 export function icon(name, cls) {
   const t = document.createElement("template");
@@ -127,6 +132,17 @@ export function hue(s) {
 export function calendarOf(id) {
   return S.calendars.find((c) => c.id === id) || null;
 }
+
+/** An account by its address. */
+export function accountOf(email) {
+  return S.accounts.find((a) => a.email === email) || null;
+}
+
+/** Whether the user has two or more accounts (then what is shown names each event's account). */
+export const multi = () => S.accounts.length > 1;
+
+/** An account's name, as the user set it, else its address. */
+export const accountName = (email) => (accountOf(email) || {}).said || email || "";
 
 /** Whether the panel is narrow (a 3-day week, the side column over the grid). */
 export const narrow = () => S.width < 640;

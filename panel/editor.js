@@ -1,7 +1,7 @@
 // The full editor: title, time, all day, time zone, repeat (presets and a custom rule), guests (with autocomplete from
 // past events) and their permissions, place, video, description, calendar, colour, reminders, busy/free, visibility --
 // and its "Find a time" tab: the guests' free/busy side by side, with open times suggested.
-import { A, S, $, at, calendarOf, el, failed, get, hue, icon, initials, post, today, toast } from "./state.js";
+import { A, S, $, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, post, today, toast } from "./state.js";
 import { addDays, dayLabel, dayOf, daysBetween, minutesOf, spanLabel, timeLabel, zoned } from "./tz.js";
 import { buildRule, describe, parseRule, presetOf, presets } from "./rrule.js";
 import { askScope } from "./pop.js";
@@ -110,7 +110,7 @@ function draw() {
     ...[["details", "Event details"], ["find", "Find a time"]].map(([k, t]) => el("button", {
       type: "button", role: "tab", "aria-selected": String(E.tab === k), onclick: () => { E.tab = k; draw(); } }, t)));
   const main = E.tab === "find" ? drawFind() : drawDetails();
-  const why = E.proposal ? el("div", { class: "e-why" }, icon("spark"), `Suggested by ${E.by || "an agent"}`, E.why ? `: ${E.why}` : "") : null;
+  const why = E.proposal ? el("div", { class: "e-why" }, mark(16), `Suggested by ${E.by || "an agent"}`, E.why ? `: ${E.why}` : "") : null;
   box.replaceChildren(el("div", { class: "e-in" }, head, why, when, tabs,
     el("div", { class: "e-cols" }, main, E.tab === "details" ? drawGuests() : null)));
   box.onkeydown = (e) => {
@@ -180,8 +180,19 @@ function drawCustom() {
     el("div", { class: "p-sub" }, describe(E.rrule)));
 }
 
+/** The Calendar picker: every account's calendars, grouped by account -- an event already made, only its own
+ * account's (an event moves only within one account). */
+function calendarPicker() {
+  const own = E.occ ? E.occ.account : "";
+  const cals = S.calendars.filter((c) => c.writable && (!own || c.account === own));
+  const opt = (c) => el("option", { value: c.id, selected: c.id === E.cal }, c.name);
+  const groups = S.accounts.filter((a) => cals.some((c) => c.account === a.email));
+  return el("select", { "aria-label": "Calendar", class: "e-cal", onchange: (e) => { E.cal = e.target.value; draw(); } },
+    ...(multi() ? groups.map((a) => el("optgroup", { label: a.label ? `${a.label} · ${a.email}` : a.email },
+      ...cals.filter((c) => c.account === a.email).map(opt))) : cals.map(opt)));
+}
+
 function drawDetails() {
-  const cals = S.calendars.filter((c) => c.writable);
   const cal = calendarOf(E.cal);
   const rems = E.reminders.useDefault ? ((cal || {}).reminders || []).map((m) => ({ minutes: m })) : (E.reminders.overrides || []);
   const setRems = (list) => { E.reminders = { useDefault: false, overrides: list.map((m) => ({ method: "popup", minutes: m.minutes })) }; draw(); };
@@ -206,9 +217,7 @@ function drawDetails() {
         : el("button", { type: "button", class: "btn", onclick: () => { E.video = true; draw(); } }, "Add Google Meet video conferencing")),
     field("bell", el("div", { class: "rems" }, ...rems.map(remRow),
       rems.length < 5 ? el("button", { type: "button", class: "link-btn", onclick: () => setRems([...rems, { minutes: S.settings.default_reminder || 10 }]) }, "Add notification") : null)),
-    field("cal", el("div", { class: "row wrap" },
-      el("select", { "aria-label": "Calendar", onchange: (e) => { E.cal = e.target.value; draw(); } },
-        ...cals.map((c) => el("option", { value: c.id, selected: c.id === E.cal }, c.name))),
+    field("cal", el("div", { class: "row wrap" }, calendarPicker(),
       el("select", { "aria-label": "Event color", class: "e-color", style: `--c:${(COLORS.find((x) => x[0] === E.colorId) || [])[2] || (cal || {}).color || "#039be5"}`,
         onchange: (e) => { E.colorId = e.target.value; draw(); } },
       ...COLORS.map(([v, t]) => el("option", { value: v, selected: v === E.colorId }, t))))),
@@ -312,7 +321,7 @@ function drawFind() {
     e.preventDefault();
     const words = e.target.elements[0].value.trim();
     if (words) A.findTimeAI(words).then(() => closeEditor());
-  } }, el("span", { class: "p-ic" }, icon("spark")),
+  } }, el("span", { class: "p-ic" }, mark(16)),
   el("input", { type: "text", "aria-label": "Find a time with AI", placeholder: `Find a time with AI: ${len} min with ${people[1] ? people[1].name.split(" ")[0] : "Maya"} next week, mornings` }),
   el("button", { type: "submit", class: "btn" }, "Ask")) : null;
   box.append(head, slots, grid, ai);
@@ -406,7 +415,7 @@ async function save() {
   if (E.cal !== o.cal) send.to_cal = E.cal;
   btn.disabled = true;
   try {
-    await post("update", { id: o.id, scope, event: send, ...(E.proposal ? { proposal: E.proposal, changed } : {}) });
+    await post("update", { id: o.id, account: o.account, scope, event: send, ...(E.proposal ? { proposal: E.proposal, changed } : {}) });
     closeEditor();
     toast("Event saved");
     await A.load();

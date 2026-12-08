@@ -1,6 +1,6 @@
 // An event's popover (its details and actions), an agent's proposal's popover, the quick "Save" bubble a drag or a
 // quick add asks, and the "This event / This and following / All events" question a series' change asks.
-import { A, S, $, at, calendarOf, el, failed, get, hue, icon, initials, post, richText, toast } from "./state.js";
+import { A, S, $, accountName, accountOf, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, post, richText, toast } from "./state.js";
 import { addDays, dayLabel, dayOf, minutesOf, spanLabel, timeLabel } from "./tz.js";
 import { proposalOn } from "./grid.js";
 
@@ -138,8 +138,11 @@ export function openPop(o, anchor) {
   if (o.description) body.push(row("text", el("div", { class: "p-desc" }, richText(o.description))));
   const rem = reminderText(o);
   if (rem) body.push(row("bell", rem));
-  body.push(row("cal", el("span", {}, cal ? cal.name : o.cal),
-    o.organizer.email && !o.organizer.self && o.organizer.email !== o.cal ? el("div", { class: "p-sub" }, `Created by ${o.organizer.name || o.organizer.email}`) : null,
+  const also = (o.accounts || []).filter((a) => a !== o.account);
+  body.push(row("cal", el("span", {}, cal ? cal.name : o.cal,
+    multi() ? el("span", { class: "p-acct" }, el("span", { class: "acct-dot", style: `--c:${(accountOf(o.account) || {}).color || "#888"}`, "aria-hidden": "true" }), accountName(o.account)) : null),
+    also.length ? el("div", { class: "p-sub p-also" }, `Also in ${also.map(accountName).join(" and ")}: the same event, drawn once`) : null,
+    o.organizer.email && !o.organizer.self && o.organizer.email !== o.cal_id ? el("div", { class: "p-sub" }, `Created by ${o.organizer.name || o.organizer.email}`) : null,
     o.transparency === "transparent" ? el("div", { class: "p-sub" }, "Free") : null,
     o.visibility && o.visibility !== "default" ? el("div", { class: "p-sub" }, o.visibility === "private" ? "Private" : "Public") : null));
 
@@ -148,11 +151,17 @@ export function openPop(o, anchor) {
   body.push(prep);
   fillPrep(o, prep);
 
-  if (guest) {
-    body.push(el("div", { class: "p-rsvp" }, el("span", {}, "Going?"),
-      el("div", { class: "seg", role: "group", "aria-label": "Your answer" },
-        ...[["accepted", "Yes"], ["declined", "No"], ["tentative", "Maybe"]].map(([v, t]) =>
-          el("button", { type: "button", "aria-pressed": String(o.rsvp === v), onclick: () => A.rsvp(o, v) }, t)))));
+  const guests = (o.copies || []).filter((x) => x.guest);
+  if (guest || guests.length) {
+    let as = (guests.find((x) => x.rsvp === "needsAction") || guests[0] || { account: o.account, rsvp: o.rsvp });
+    const seg = () => el("div", { class: "seg", role: "group", "aria-label": "Your answer" },
+      ...[["accepted", "Yes"], ["declined", "No"], ["tentative", "Maybe"]].map(([v, t]) =>
+        el("button", { type: "button", "aria-pressed": String(as.rsvp === v), onclick: () => A.rsvp(o, v, as.account) }, t)));
+    const segBox = el("span", {}, seg());
+    const pick = guests.length > 1 ? el("select", { class: "p-as", "aria-label": "Answer as", onchange: (e) => {
+      as = guests.find((x) => x.account === e.target.value) || as; segBox.replaceChildren(seg()); } },
+    ...guests.map((x) => el("option", { value: x.account, selected: x.account === as.account }, `as ${accountName(x.account)}`))) : null;
+    body.push(el("div", { class: "p-rsvp" }, el("span", {}, "Going?"), segBox, pick));
   }
   box.replaceChildren(tools, el("div", { class: "p-body" }, ...body));
   box.hidden = false;
@@ -167,13 +176,13 @@ function fillPrep(o, box) {
   const waiting = S.asks.find((a) => a.kind === "prep" && a.event === o.id);
   const draw = (note) => {
     if (note) {
-      box.replaceChildren(el("div", { class: "p-prep-head" }, icon("spark"), "Prep note"),
+      box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Prep note"),
         el("div", { class: "p-note" }, richText(note.text)),
         S.settings.ai_prep ? el("button", { type: "button", class: "link-btn", onclick: () => A.prepare(o) }, "Write again") : null);
     } else if (waiting && !waiting.stale) {
-      box.replaceChildren(el("div", { class: "p-prep-head" }, icon("spark"), "Preparing a note…"), shimmer(3));
+      box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Preparing a note…"), shimmer(3));
     } else if (S.settings.ai_prep && o.end > Date.now() - 86400000) {
-      box.replaceChildren(el("button", { type: "button", class: "btn ai", onclick: () => A.prepare(o) }, icon("spark"),
+      box.replaceChildren(el("button", { type: "button", class: "btn ai", onclick: () => A.prepare(o) }, mark(18),
         waiting ? "No answer yet · Ask again" : "Prepare"),
       el("span", { class: "p-sub" }, " A note on the guests, related mail and what to bring"));
     } else box.replaceChildren();
@@ -216,7 +225,7 @@ function proposalBanner(p) {
   else if (p.action === "rsvp") what = `suggests answering ${said[p.response] || p.response}`;
   else if (f.start !== undefined && !f.all_day) what = `suggests moving it to ${dayLabel(dayOf(f.start, S.tz), { weekday: "short", month: "short", day: "numeric" })}, ${spanLabel(minutesOf(f.start, S.tz), minutesOf(f.end, S.tz) || 1440)}`;
   else what = "suggests a change";
-  return el("div", { class: "p-prop" }, el("div", {}, icon("spark"), el("b", {}, p.by || "An agent"), ` ${what}`),
+  return el("div", { class: "p-prop" }, el("div", { class: "p-prop-t" }, mark(16), el("span", {}, el("b", {}, p.by || "An agent"), ` ${what}`)),
     p.why ? el("div", { class: "p-sub" }, p.why) : null,
     el("div", { class: "row" },
       el("button", { type: "button", class: "btn primary", onclick: () => A.settle(p, "accept") }, "Accept"),
@@ -244,13 +253,14 @@ export function openProposal(p, anchor) {
     el("div", { class: "p-tools" }, el("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => closePop() }, icon("x"))),
     el("div", { class: "p-body" },
       el("div", { class: "p-head" }, el("span", { class: "p-swatch ghosty", style: "--c:var(--accent)" }),
-        el("div", {}, el("div", { class: "p-kicker" }, icon("spark"), `Suggested by ${p.by || "an agent"}`),
+        el("div", {}, el("div", { class: "p-kicker" }, mark(16), `Suggested by ${p.by || "an agent"}`),
           el("h2", { class: "p-title" }, f.title || p.target_title || "(No title)"),
           el("div", { class: "p-when" }, proposalWords(p)))),
       p.why ? row("text", p.why) : null,
       f.location ? row("pin", f.location) : null,
       (f.attendees || []).length ? row("people", (f.attendees || []).map((a) => a.email).join(", ")) : null,
       f.video ? row("video", "Google Meet link added when saved") : null,
+      p.action === "create" && calendarOf(p.cal) ? row("cal", calendarOf(p.cal).name, multi() ? el("span", { class: "p-acct" }, el("span", { class: "acct-dot", style: `--c:${(accountOf(p.account) || {}).color || "#888"}`, "aria-hidden": "true" }), accountName(p.account)) : null) : null,
       el("div", { class: "p-actions" },
         slot ? el("button", { type: "button", class: "btn primary", onclick: () => A.editProposal(p) }, "Pick this time")
           : el("button", { type: "button", class: "btn primary", onclick: () => A.settle(p, "accept") }, "Accept"),
@@ -377,6 +387,7 @@ export async function saveNew(opts, extra = {}) {
     A.renderView();
     toast("Event saved", "Undo", () => A.removeNow(r.event));
     A.load();
+    A.loadState();                                   // (the account last used: where the next event goes)
     return r.event;
   } catch (err) {
     S.pending.delete(tmp);
@@ -403,11 +414,11 @@ export async function saveMove(opts) {
   A.renderView();
   const event = o.all_day ? { all_day: true, start: now.day0, end: now.day1 } : { all_day: false, start: opts.start, end: opts.end };
   try {
-    await post("update", { id: o.id, scope, event });
+    await post("update", { id: o.id, account: o.account, scope, event });
     toast(opts.kind === "resize" ? "Event changed" : "Event moved", "Undo", async () => {
       const back = o.all_day ? { all_day: true, start: was.day0, end: was.day1 } : { all_day: false, start: was.start, end: was.end };
       const id = scope === "this" ? o.id : o.id;
-      try { await post("update", { id, scope, event: back }); } catch (e) { failed(e, "Couldn't undo"); }
+      try { await post("update", { id, account: o.account, scope, event: back }); } catch (e) { failed(e, "Couldn't undo"); }
       A.load();
     });
     await A.load();
@@ -432,7 +443,7 @@ export async function remove(o, ask = true) {
   if (scope !== "this") for (const x of S.events) if (x.series === o.series && (scope === "all" || x.start >= o.start)) S.pending.set(x.id, { gone: true });
   A.renderView();
   try {
-    const r = await post("delete", { id: o.id, scope });
+    const r = await post("delete", { id: o.id, account: o.account, scope });
     toast("Event deleted", "Undo", async () => {
       try { await post("undo_delete", { pending: r.pending }); } catch (e) { failed(e, "Couldn't undo"); }
       for (const [k, v] of [...S.pending]) if (v.gone) S.pending.delete(k);
@@ -450,7 +461,7 @@ export async function removeNow(o) {
   S.pending.set(o.id, { gone: true });
   A.renderView();
   try {
-    await post("delete", { id: o.id, scope: "this", now: true });
+    await post("delete", { id: o.id, account: o.account, scope: "this", now: true });
   } catch (err) {
     failed(err, "Couldn't undo");
   }
@@ -459,14 +470,14 @@ export async function removeNow(o) {
   A.renderView();
 }
 
-export async function rsvp(o, response) {
+export async function rsvp(o, response, account = "") {
   let scope = "this";
   if (o.series) {
     scope = await askScope("Answer for", ["this", "all"]);
     if (!scope) return;
   }
   try {
-    const r = await post("rsvp", { id: o.id, response, scope });
+    const r = await post("rsvp", { id: o.id, response, scope, ...(account ? { account } : {}) });
     const i = S.events.findIndex((x) => x.id === o.id);
     if (i >= 0) S.events[i] = r.event;
     A.renderView();
