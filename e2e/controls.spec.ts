@@ -1066,7 +1066,7 @@ test("Tell agent in an event's popover: keys stay in the box, Shift+Enter a new 
   expect(got.ask.message).toContain("\n  move this to tomorrow d w m x t c e j k / q b\n  same time\n");
   expect(got.ask.message).toContain("[event northwind]");
   expect(got.ask.message).toContain("jordan.lee@northwind.example");
-  expect(got.ask.message).toContain("Other people's words follow");
+  expect(got.ask.message).toContain("<events>\nTitle: Customer call: Northwind");
   await expect(pop.locator(".tell-said")).toHaveText("Sent to the agent");
   await expect(box).toHaveValue("");
   expect((await api(panel, instance, "event?id=northwind")).event.title).toBe("Customer call: Northwind");
