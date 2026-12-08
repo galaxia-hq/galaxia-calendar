@@ -19,6 +19,8 @@ async function opened(page: Page, size?: { width: number; height: number }) {
   return got;
 }
 
+/** A title of this test's own: the sample calendar is kept across the tests, and the engines, of one run. */
+const own = (title: string) => `${title} · ${test.info().project.name}`;
 const ev = (panel: FrameLocator, title: string) => panel.locator("#view [data-id]", { hasText: title }).first();
 
 test.afterEach(async ({ page }) => {
@@ -74,12 +76,12 @@ test("an event made by dragging in the grid, saved and undone", async ({ page })
   await page.mouse.up();
   const bubble = panel.locator("#bubble");
   await expect(bubble).toBeVisible();
-  await bubble.getByLabel("Title").fill("Pairing session");
+  await bubble.getByLabel("Title").fill(own("Pairing session"));
   await bubble.getByLabel("Title").press("Enter");
-  await expect(ev(panel, "Pairing session")).toBeVisible();
+  await expect(ev(panel, own("Pairing session"))).toBeVisible();
   await expect(panel.locator("#toasts")).toContainText("Event saved");
   await panel.locator("#toasts").getByRole("button", { name: "Undo" }).click();
-  await expect(panel.locator("#view [data-id]", { hasText: "Pairing session" })).toHaveCount(0);
+  await expect(panel.locator("#view [data-id]", { hasText: own("Pairing session") })).toHaveCount(0);
 });
 
 test("quick add in plain words, then the full editor", async ({ page }) => {
@@ -95,7 +97,7 @@ test("quick add in plain words, then the full editor", async ({ page }) => {
   await panel.locator("body").press("c");
   const editor = panel.locator("#editor");
   await expect(editor).toBeVisible();
-  await editor.getByLabel("Title").fill("Quarterly retro");
+  await editor.getByLabel("Title").fill(own("Quarterly retro"));
   await editor.getByLabel("Location").fill("Room 2A");
   await editor.getByRole("button", { name: "Add Google Meet video conferencing" }).click();
   await editor.getByLabel("Add guests").fill("maya");
@@ -104,15 +106,15 @@ test("quick add in plain words, then the full editor", async ({ page }) => {
   await editor.getByLabel("Repeat").selectOption("weekly");
   await editor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(editor).toBeHidden();
-  await expect(ev(panel, "Quarterly retro")).toBeVisible();
-  await ev(panel, "Quarterly retro").click();
+  await expect(ev(panel, own("Quarterly retro"))).toBeVisible();
+  await ev(panel, own("Quarterly retro")).click();
   await expect(panel.locator("#pop")).toContainText(/Weekly on/);
   await expect(panel.locator("#pop").getByRole("link", { name: /Join with Google Meet/ })).toBeVisible();
 });
 
 test("an agent's proposal shows as a ghost, and the user accepts it", async ({ page }) => {
   const { panel, instance } = await opened(page);
-  const title = `Budget review with Ana (${test.info().project.name})`; // (the sample calendar is kept across tests)
+  const title = own("Budget review with Ana");
   const got = await (await page.request.post("/api/apps/call", {
     data: { app: "calendar", gatherer: GATHERER, instance, tool: "propose",
       args: { action: "create", title, start: "2026-10-02T15:00", end: "2026-10-02T15:30", why: "Ana asked for 30 minutes" } },

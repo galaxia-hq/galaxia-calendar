@@ -100,7 +100,7 @@ export function drawTray() {
   const box = $("tray");
   const asks = S.asks.filter((a) => a.kind === "quick_add" || a.kind === "find_time");
   const props = S.proposals;
-  if (!asks.length && !props.length) { box.hidden = true; box.replaceChildren(); return; }
+  if (!asks.length && !props.length) { box.hidden = true; box.replaceChildren(); A.reflow(); return; }
   const cards = [];
   const groups = new Map();
   for (const p of props) {
@@ -160,6 +160,7 @@ export function drawTray() {
   }
   box.replaceChildren(el("div", { class: "tray-in" }, ...cards));
   box.hidden = false;
+  A.reflow();
 }
 
 async function drop(a) {
@@ -245,6 +246,7 @@ export function drawBrief() {
   }
   box.replaceChildren(...[head, body].filter(Boolean));
   box.hidden = false;
+  A.reflow();
 }
 
 async function askBrief(d) {

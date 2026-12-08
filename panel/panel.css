@@ -459,7 +459,10 @@ kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--ring)
 .narrow .e-whenbox, .narrow .tabs, .narrow .e-why, .narrow .set-sec { padding-left: 0; }
 .narrow .set-row { grid-template-columns: 1fr; gap: 4px; }
 
-/* -- setup */
+/* -- setup: the bar keeps only the name and the settings */
+.in-setup .bar > :not(.brand):not(.bar-end), .in-setup #view-btn, .in-setup #search-btn, .in-setup #quick-btn { display: none !important; }
+.in-setup .bar { justify-content: space-between; }
+.in-setup .brand { margin-left: 8px; }
 .setup { flex: 1; overflow-y: auto; padding: 32px 24px; }
 .setup-in { max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .setup-mark { width: 52px; height: 52px; border-radius: 14px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; }

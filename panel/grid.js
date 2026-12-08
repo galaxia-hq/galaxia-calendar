@@ -100,10 +100,11 @@ export function render() {
   const box = $("view");
   const v = S.search ? "search" : eff();
   box.className = `view view-${v}`;
-  if (v === "search") return drawSearch(box);
-  if (v === "month") return drawMonth(box);
-  if (v === "schedule") return drawSchedule(box);
-  return drawGrid(box);
+  if (v === "search") drawSearch(box);
+  else if (v === "month") drawMonth(box);
+  else if (v === "schedule") drawSchedule(box);
+  else drawGrid(box);
+  A.reflow();
 }
 A.renderView = render;
 

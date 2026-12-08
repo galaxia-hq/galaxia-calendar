@@ -73,6 +73,16 @@ export function minutesText(m) {
   return `${m} minute${m === 1 ? "" : "s"}`;
 }
 
+/** An open bubble or popover kept beside what it is about, as the layout around it moves (the tray or the brief shown
+ * or hidden, the grid drawn again): its anchor found again by its data-id. */
+export function reflow() {
+  for (const [id, box] of [[S.bubbleAnchor, $("bubble")], [S.popAnchor, $("pop")]]) {
+    if (box.hidden || !id) continue;
+    const a = document.querySelector(`#view [data-id="${CSS.escape(id)}"]`);
+    if (a) place(box, a);
+  }
+}
+
 // -- the event's popover
 
 export function openPop(o, anchor) {
@@ -80,6 +90,7 @@ export function openPop(o, anchor) {
   closeBubble();
   S.pop = o;
   S.sel = o.id;
+  S.popAnchor = anchor && anchor.dataset ? anchor.dataset.id : "";
   document.querySelectorAll("#view .ev-open").forEach((n) => n.classList.remove("ev-open"));
   if (anchor) anchor.classList.add("ev-open");
   const cal = calendarOf(o.cal);
@@ -269,6 +280,7 @@ export function bubble(opts) {
   closeBubble();
   const box = $("bubble");
   S.bubble = opts;
+  S.bubbleAnchor = opts.kind === "create" && opts.anchor && opts.anchor.dataset && opts.anchor.dataset.id ? opts.anchor.dataset.id : "";
   let body;
   if (opts.kind === "create") {
     const input = el("input", { type: "text", class: "b-title", placeholder: "Add title", "aria-label": "Title", value: opts.title || "" });
@@ -466,4 +478,4 @@ export async function rsvp(o, response) {
   }
 }
 
-Object.assign(A, { openPop, closePop, refreshPop, openProposal, bubble, closeBubble, askScope, saveNew, saveMove, remove, removeNow, rsvp });
+Object.assign(A, { reflow, openPop, closePop, refreshPop, openProposal, bubble, closeBubble, askScope, saveNew, saveMove, remove, removeNow, rsvp });
