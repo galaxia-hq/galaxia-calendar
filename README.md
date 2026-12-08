@@ -9,6 +9,13 @@ writes on its own.
   with both. New events go to the default calendar of the default account, or the account last used. Changes and
   answers go through the account an event belongs to. Find a time, free/busy, the daily brief and its conflicts
   count your busy times in every account.
+- **Other people's calendars:** "Search for people" in the side column, as in Google Calendar. Pick someone you've
+  met (or type any address) and their calendar is on the grid for the session, in a colour of its own: their events
+  if they share them with you, their busy times if they share only free/busy, or a line saying they don't share it.
+  Keep adds their calendar to your list in Google ("Other calendars"); a calendar shared with you has Remove from
+  list. A calendar shared as free/busy only shows its busy times as hatched "Busy" blocks. None of it counts as your
+  time: Find a time, the brief's conflicts and reminders count only your own calendars and the events you're invited
+  to. Agents can read a person's calendar too (`calendar_list` with their address or name).
 - **Views:** Day, Week, Month, Schedule, and 3 days for a narrow panel. A mini month, your calendars with their
   colors, a current-time line, an all-day row, overlapping events side by side, and working hours shaded.
 - **Events:** drag in the grid to create, drag an event to move it, drag its bottom edge to resize. Each asks for a
@@ -58,7 +65,8 @@ tokens. Google is behind one provider interface (`galaxia_calendar/providers.py`
 
 `GALAXIA_CALENDAR_PROVIDER=sample` makes Calendar use made-up calendars placed around today, rich enough to show
 every feature. There are two made-up accounts, work and personal, with a clash between them and a dinner both have.
-Add account adds a third. `GALAXIA_CALENDAR_AGENTS=held` keeps the AI's asks without starting an agent. Both are for
+Add account adds a third. The work account's colleagues share more or less with it: Nina Patel her full calendar,
+Omar Haddad free/busy only, Lucia Ferraro nothing, and Kai Tanaka's free/busy calendar is in the list already. `GALAXIA_CALENDAR_AGENTS=held` keeps the AI's asks without starting an agent. Both are for
 trying the app and for its tests; the panel never offers them. On a scratch home:
 
 ```sh
@@ -107,9 +115,11 @@ The browser tests run three servers from `playwright.config.ts`:
 - the fake Google, run on its own (the port after next), which plays Google's consent page;
 - a second platform with Calendar on that fake Google (the port after).
 
-`e2e/controls.spec.ts` clicks every control of the panel, and `e2e/google.spec.ts` signs in, adds an account, and
-handles an expired or offline account. `CONTROLS.md` lists every control and the test that covers it.
-`SHOTS=<folder> corepack pnpm e2e e2e/shots.spec.ts` takes screenshots of the panel, light and dark, wide and narrow.
+`e2e/controls.spec.ts` clicks every control of the panel, `e2e/google.spec.ts` signs in, adds an account, and
+handles an expired or offline account, and `e2e/people.spec.ts` looks people up, keeps and removes their calendars
+and checks the busy blocks. `CONTROLS.md` lists every control and the test that covers it.
+`SHOTS=<folder> corepack pnpm e2e e2e/shots.spec.ts e2e/people.spec.ts` takes screenshots of the panel, light and dark,
+wide and narrow.
 
 ## CI
 

@@ -249,9 +249,9 @@ class People:
         return {"busy": [{"cal": k, **v} for k, v in busy.items()], "people": people}
 
     def refresh_others(self) -> None:
-        """The sync's round: the busy blocks of the range the panel shows fetched again once BUSY_FRESH has passed
-        (not every 30 s sync), the panels told if they changed; days fetched long ago let go."""
-        if self._shown_range is None or not self.live():
+        """The sync's round, while a panel is open: the busy blocks of the range it shows fetched again once BUSY_FRESH
+        has passed (not every 30 s sync), the panels told if they changed; days fetched long ago let go."""
+        if self._shown_range is None or not self.live() or not self._panel_open():
             return
         try:
             got = self.busy_blocks(*self._shown_range)
@@ -263,6 +263,15 @@ class People:
                 self.tell_panels({"kind": "others"})
             self._others_said = said
         self.store.forget_peeks(older_than=time.time() - KEEP_PEEKS)
+
+    def _panel_open(self) -> bool:
+        for here in self.instances():
+            try:
+                if here.panels.count():
+                    return True
+            except GalaxiaError:
+                continue
+        return False
 
     # -- the account's list: Keep, Remove from list
 
