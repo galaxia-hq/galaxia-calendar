@@ -317,7 +317,6 @@ function drawSettingsIn(box) {
       toggle("ai_find_time", "Find a time with AI", "“30 min with Maya next week, mornings”"),
       toggle("ai_brief", "Daily brief", "Each morning, and on demand"),
       line("Brief time", time("brief_time", "Daily brief time")),
-      toggle("ai_prep", "Meeting prep", "A note on the guests, related mail and what to bring"),
       toggle("ai_proposals", "Agents' suggestions", "Agents working with Calendar may suggest changes for you to accept")),
     sec("Agents and notifications",
       line("Tell agents about", sel("tell_agents", [["changes", "Changes by others and invitations"], ["none", "Nothing"]], "Tell agents about")),

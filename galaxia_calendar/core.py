@@ -13,6 +13,7 @@ Galaxia home (google_home.py: <home>/google/): one consent connects an account i
 in is taken up here (Core.take_shared), and Calendar's access tokens are its own, in memory. What Calendar kept
 itself before (credentials.json) moves in on the first start (Core._take_legacy)."""
 
+import html
 import json
 import os
 import re
@@ -55,12 +56,13 @@ DEFAULTS = {
     "work_start": "09:00", "work_end": "17:00", "work_days": [1, 2, 3, 4, 5],   # 0 = Sunday
     "default_length": 30, "default_reminder": 10,
     "timezone": "", "second_tz": "",
-    "ai_quick_add": True, "ai_find_time": True, "ai_brief": True, "ai_prep": True, "ai_proposals": True,
+    "ai_quick_add": True, "ai_find_time": True, "ai_brief": True, "ai_proposals": True,
     "brief_time": "07:30", "tell_agents": "changes", "notify_system": True,
     "shown": {},                   # calendar key -> shown (else the calendar list's `selected`)
     "default_account": "",         # where new events go: an account's address, or "" for the account last used
     "default_calendar": "",        # a calendar's key in that account, or "" for its primary calendar
 }
+LEGACY = ("ai_prep",)      # settings of an older Calendar (meeting prep): dropped when read, ignored when sent
 TELL = ("changes", "none")
 VIDEO = re.compile(r"https://(?:[\w-]+\.)?(?:meet\.google\.com|zoom\.us|teams\.microsoft\.com|webex\.com|"
                    r"whereby\.com)/[^\s<>\"')]+", re.I)
@@ -337,7 +339,7 @@ class Core:
     # -- settings
 
     def settings(self) -> dict:
-        got = {**DEFAULTS, **(self.store.get("settings") or {})}
+        got = {**DEFAULTS, **{k: v for k, v in (self.store.get("settings") or {}).items() if k not in LEGACY}}
         if got["week_start"] is None:
             got["week_start"] = int(self.account.get("week_start") or 0)
         got["_v"] = int(self.store.get("settings_v") or 0)   # (which change: the panel keeps the latest it hears)
@@ -352,7 +354,7 @@ class Core:
     def set_settings(self, ask: dict) -> dict:
         s = dict(self.store.get("settings") or {})
         for k, v in ask.items():
-            if k == "_v":
+            if k == "_v" or k in LEGACY:
                 continue
             if k not in DEFAULTS:
                 raise Invalid(f"{k}: not a setting")
@@ -1315,7 +1317,9 @@ class Core:
         """What the panel or a proposal gives for an event -> (Google's event fields, whether to add video). Keys:
         title, start, end (ms, or YYYY-MM-DD for all-day with all_day), all_day, tzid, location, description,
         attendees [{email, optional?}], recurrence [lines], reminders {useDefault, overrides}, colorId,
-        transparency, visibility, guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests, video (bool)."""
+        transparency, visibility, guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests, video (bool) -- and
+        an agent's proposal's: add_attendees / remove_attendees (the guests `base` has, everyone else kept as they are,
+        their answers with them) and description_add (put under `base`'s description)."""
         tz = self.tz()
         tzid = ask.get("tzid") or self.tz_name() or "UTC"
         out: dict = {}
@@ -1364,6 +1368,32 @@ class Core:
                     person["optional"] = True
                 people.append(person)
             out["attendees"] = people
+        if "add_attendees" in ask or "remove_attendees" in ask:
+            people = out.get("attendees")
+            if people is None:
+                people = json.loads(json.dumps((base or {}).get("attendees") or []))
+            gone = {_email_of(a) for a in ask.get("remove_attendees") or []}
+            people = [a for a in people if (a.get("email") or "").lower() not in gone]
+            have = {(a.get("email") or "").lower() for a in people}
+            for a in ask.get("add_attendees") or []:
+                em = _email_of(a)
+                if em and "@" not in em:
+                    em = self.resolve_guest(em)
+                if not em or em in have:
+                    continue
+                have.add(em)
+                people.append({"email": em, "responseStatus": "needsAction",
+                               **({"optional": True} if isinstance(a, dict) and a.get("optional") else {})})
+            out["attendees"] = people
+        if "description_add" in ask:
+            add = str(ask.get("description_add") or "").strip()
+            was = out.get("description", (base or {}).get("description") or "")
+            if not was.strip():
+                out["description"] = add
+            elif re.search(r"<[a-z][\s\S]*>", was, re.I):         # (Google's own editor writes HTML)
+                out["description"] = was.rstrip() + "<br><br>" + html.escape(add).replace("\n", "<br>")
+            else:
+                out["description"] = was.rstrip() + "\n\n" + add
         if "recurrence" in ask:
             rec = ask.get("recurrence") or []
             if isinstance(rec, str):
@@ -1432,6 +1462,8 @@ class Core:
         if to_cal and to_cal != cal and split(to_cal)[0] != occ["account"]:
             raise Refused("An event moves only between calendars of one account. To put it in another account's "
                           "calendar, duplicate it there and delete this one.")
+        if to_cal and to_cal != cal and series_id and scope != "all":
+            raise Refused("A repeating event moves to another calendar only as a whole: choose All events.")
         base = self.store.event(cal, series_id if (series_id and scope != "this") else occ["id"]) or \
             self.store.event(cal, series_id or occ["event"]) or {}
         body, video = self.event_body(ask, base, me=occ["account"])
@@ -1709,6 +1741,11 @@ def video_of(e: dict) -> Optional[dict]:
         if m:
             return _video(m.group(0), "")
     return None
+
+
+def _email_of(a) -> str:
+    """A guest given as an address or {email} -> its address, lower case."""
+    return str((a.get("email") if isinstance(a, dict) else a) or "").strip().strip("<>").lower()
 
 
 def _video(url: str, name: str) -> dict:

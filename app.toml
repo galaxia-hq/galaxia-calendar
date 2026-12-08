@@ -2,7 +2,8 @@
 # Calendar (galaxia_calendar/backend.py, a plain program written with galaxia_app: a Python package, its dependencies
 # google-auth and google-auth-oauthlib in pyproject.toml), kept in a local cache and synced every 30 seconds. Agents
 # working with it (access "task") read the calendar and PROPOSE events, changes and answers; only the user's click
-# writes to Google. Its own agent ("Calendar") does the AI features: quick add, finding a time, the daily brief, prep.
+# writes to Google. Its own agent ("Calendar") does the AI features (quick add, finding a time, the daily brief) and
+# is sent what the user writes in an event's or a slot's "Tell agent" box.
 name = "calendar"
 label = "Calendar"
 version = "1"
@@ -18,7 +19,7 @@ you give an offset; days are YYYY-MM-DD.
 Read with calendar_list -- no arguments: what the user has open in the panel, and today's and tomorrow's events; with
 `start`/`end`: the events in that range; with `query`: events matching words (title, place, description, guests).
 Each line ends with [event <id>]. calendar_event gives one event in full (guests and their answers, description,
-video link, prep note), by id or "open" (what the user has open). calendar_free finds open times for the user and
+video link, a note kept on it), by id or "open" (what the user has open). calendar_free finds open times for the user and
 guests (addresses, or names of people they've met) within working hours. With two or more accounts, these cover every
 account unless you name one (`account`: its address), each event names its account and calendar, and the user's busy
 times count in every account: a work meeting and a personal appointment at once is a conflict.
@@ -26,16 +27,19 @@ times count in every account: a work meeting and a personal appointment at once 
 When the user opens a day, week or event in the panel, you're told ("The user opened the event ... in the Calendar
 panel [event <id>]"). The latest of these is what they're looking at: "this", "this meeting" or "here" mean it.
 
-You never write to the calendar and never send invitations. To add an event, move, shorten or change one, delete
-one, or answer an invitation, call calendar_propose: it shows in the Calendar panel as a ghost event with Accept /
-Edit / Discard, and you are told what the user did. For a series, `scope` says which occurrences: this, following or
-all. A new event goes to the user's default calendar unless you name a `calendar` or an `account`; the answer says
-which calendar of which account it will use.
+You never write to the calendar and never send invitations. To add an event, change any detail of one, delete one,
+or answer an invitation, call calendar_propose: it shows in the Calendar panel as a ghost event with Accept / Edit /
+Discard, and you are told what the user did. A change can be any detail the event has: time, title, place,
+description (add_to_description adds under it), guests (add_guests / remove_guests keep everyone else, with their
+answers), video, repeat, reminders, colour, busy or free, visibility, what guests may do, or its calendar. For a
+series, `scope` says which occurrences: this, following or all. A new event goes to the user's default calendar unless
+you name a `calendar` or an `account`; the answer says which calendar of which account it will use.
 
 The app's own agent does Calendar's AI features. The app sends it messages starting "(Calendar · ...)": a quick add it
-couldn't read, a time to find, the day's brief, a meeting to prepare. Do exactly what such a message asks: propose
-with calendar_propose, or write with calendar_note, giving the message's `request` id. One asks you to make the user's
-Google sign-in client in the Browser: report each step with calendar_setup, and use it for nothing else."""
+couldn't read, a time to find, the day's brief, or the user's own words about an event or a time slot, from its "Tell
+agent" box. Do what such a message asks: propose with calendar_propose, or write with calendar_note, giving the
+message's `request` id. One asks you to make the user's Google sign-in client in the Browser: report each step with
+calendar_setup, and use it for nothing else."""
 
 [[links]]
 form = "event/<id>"
@@ -82,16 +86,26 @@ kind = "brief"
 shape = "notice"
 line = "Daily brief for {day}"
 
+# The user's own words from a "Tell agent" box, carried to its own agent: drawn as the user's message, the event or
+# the slot they were about above them.
 [[messages]]
-kind = "prep"
-shape = "notice"
-line = "Prepare: {title}, {when}"
+kind = "tell"
+shape = "yours"
+by_user = true
+line = "Calendar · {what}, {when}"
 open = "ag://calendar/event/{id}"
 
 [[messages]]
 kind = "setup"
 shape = "notice"
 line = "Google setup: {what}"
+
+[[messages]]
+kind = "tell_slot"
+shape = "yours"
+by_user = true
+line = "Calendar · {what}, {when}"
+open = "ag://calendar/day/{day}"
 
 [capabilities]
 message_agents = true
@@ -110,7 +124,7 @@ input_schema = { type = "object", properties = { start = { type = "string", desc
 
 [[tools]]
 name = "event"
-description = "One event in full: when, how it repeats, place, video link, organizer, guests and their answers, description, calendar and account, and its prep note if one was written."
+description = "One event in full: when, how it repeats, place, video link, organizer, guests and their answers, description, calendar and account, and a note kept on it, if one was written."
 input_schema = { type = "object", properties = { id = { type = "string", description = "the event's id, as calendar_list shows it, or \"open\": the event the user has open in the panel" }, account = { type = "string", description = "an event two of the user's accounts have: its copy in this account (its address)" } }, required = ["id"] }
 
 [[tools]]
@@ -120,12 +134,12 @@ input_schema = { type = "object", properties = { duration = { type = "integer", 
 
 [[tools]]
 name = "propose"
-description = "Propose a change to the user's calendar: a new event (action create), a change to an event (change: new start/end, title, place, guests ...), a deletion (delete), or an answer to an invitation (rsvp: accepted, declined or tentative). It shows in the Calendar panel with Accept / Edit / Discard; nothing is written and no invitation goes out until the user accepts, and you are told what they did."
-input_schema = { type = "object", properties = { action = { type = "string", enum = ["create", "change", "delete", "rsvp"] }, event = { type = "string", description = "change, delete, rsvp: the event's id, or \"open\"" }, title = { type = "string" }, start = { type = "string", description = "ISO time (the user's zone if no offset), or YYYY-MM-DD for an all-day event" }, end = { type = "string", description = "ISO time, or YYYY-MM-DD (the day after the last, as Google counts all-day ends); none: the default length" }, location = { type = "string" }, description = { type = "string" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, video = { type = "boolean", description = "add a Google Meet link" }, recurrence = { type = "string", description = "an RRULE, such as FREQ=WEEKLY;BYDAY=MO,WE" }, calendar = { type = "string", description = "create: which calendar (name or id; default the user's default calendar)" }, account = { type = "string", description = "which of the user's accounts (its address): create, the account whose calendar (default: the default account); rsvp, the account invited; change, delete: an event two accounts have, the copy to change" }, response = { type = "string", enum = ["accepted", "declined", "tentative"] }, scope = { type = "string", enum = ["this", "following", "all"], description = "a repeating event: which occurrences (default this)" }, why = { type = "string", description = "one line the user reads: why you propose it" }, request = { type = "string", description = "the id of the app's request you answer, if any" } }, required = ["action"] }
+description = "Propose a change to the user's calendar: a new event (action create), a change to an event (change), a deletion (delete), or an answer to an invitation (rsvp: accepted, declined or tentative). A change can be any detail of the event: start/end, title, location, description (or add_to_description, put under what's there), guests (the whole list, or add_guests / remove_guests, which keep everyone else and their answers), video, recurrence, reminders, color, show_as (busy or free), visibility, what guests may do (guests_can_modify, guests_can_invite, guests_can_see_guests), and calendar (another calendar of the same account). It shows in the Calendar panel with Accept / Edit / Discard; nothing is written and no invitation goes out until the user accepts (then Google emails the guests, as when the user saves), and you are told what they did."
+input_schema = { type = "object", properties = { action = { type = "string", enum = ["create", "change", "delete", "rsvp"] }, event = { type = "string", description = "change, delete, rsvp: the event's id, or \"open\"" }, title = { type = "string" }, start = { type = "string", description = "ISO time (the user's zone if no offset), or YYYY-MM-DD for an all-day event" }, end = { type = "string", description = "ISO time, or YYYY-MM-DD (the day after the last, as Google counts all-day ends); none: the default length" }, location = { type = "string" }, description = { type = "string" }, add_to_description = { type = "string", description = "change: text added under the event's description, the rest kept" }, guests = { type = "array", items = { type = "string" }, description = "the whole guest list: email addresses, or names of people the user has met" }, add_guests = { type = "array", items = { type = "string" }, description = "guests to add (addresses, or names of people the user has met); everyone else stays, with their answers" }, remove_guests = { type = "array", items = { type = "string" }, description = "change: guests to take off (address or name); everyone else stays, with their answers" }, video = { type = "boolean", description = "add a Google Meet link (false: remove the video call)" }, recurrence = { type = "string", description = "an RRULE, such as FREQ=WEEKLY;BYDAY=MO,WE" }, reminders = { type = "array", items = { type = "integer" }, description = "popup reminders, minutes before (at most 5), such as [30]; [] for none" }, default_reminders = { type = "boolean", description = "true: the calendar's default reminders" }, color = { type = "string", description = "Tomato, Flamingo, Tangerine, Banana, Sage, Basil, Peacock, Blueberry, Lavender, Grape or Graphite; \"calendar\": the calendar's own" }, show_as = { type = "string", enum = ["busy", "free"] }, visibility = { type = "string", enum = ["default", "public", "private"] }, guests_can_modify = { type = "boolean" }, guests_can_invite = { type = "boolean", description = "guests may invite others" }, guests_can_see_guests = { type = "boolean", description = "guests may see the guest list" }, calendar = { type = "string", description = "create: which calendar (name or id; default the user's default calendar); change: move the event to this calendar of its account (a repeating event: scope all)" }, account = { type = "string", description = "which of the user's accounts (its address): create, the account whose calendar (default: the default account); rsvp, the account invited; change, delete: an event two accounts have, the copy to change" }, response = { type = "string", enum = ["accepted", "declined", "tentative"] }, scope = { type = "string", enum = ["this", "following", "all"], description = "a repeating event: which occurrences (default this)" }, why = { type = "string", description = "one line the user reads: why you propose it" }, request = { type = "string", description = "the id of the app's request you answer, if any" } }, required = ["action"] }
 
 [[tools]]
 name = "note"
-description = "Write for the app's own requests: a meeting's prep note (kind prep, `event`), shown on the event; the day's brief (kind brief, `day`), shown at the top of the Day and Week views; or a short reply to a request you can't answer with a proposal (kind reply)."
+description = "Write for the app's own requests: a note on an event (kind prep, `event`), shown on it as its note; the day's brief (kind brief, `day`), shown at the top of the Day and Week views; or a short reply to a request you can't answer with a proposal, or a question back (kind reply), shown in the Calendar panel."
 input_schema = { type = "object", properties = { kind = { type = "string", enum = ["prep", "brief", "reply"] }, text = { type = "string", description = "plain text; \"- \" bullets" }, event = { type = "string", description = "prep: the event's id, or \"open\"" }, day = { type = "string", description = "brief: YYYY-MM-DD (default today)" }, request = { type = "string", description = "the id of the app's request you answer" } }, required = ["kind", "text"] }
 
 [[events]]

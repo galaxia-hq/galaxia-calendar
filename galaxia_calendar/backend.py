@@ -11,7 +11,7 @@ NotFound 404):
 
     GET  state                      {setup, accounts, settings, calendars, default_cal, tz, now, asks, proposals, agent,
                                      attached, invitations}
-    GET  events?start=&end=         {events (occurrences, ms), prep (ids with a prep note)}
+    GET  events?start=&end=         {events (occurrences, ms), prep (ids with a note an agent kept on them)}
     GET  event?id=&account=         {event, note}
     GET  search?q=                  {events}
     GET  people?q=                  {people}: guests met before, for autocomplete
@@ -23,7 +23,11 @@ NotFound 404):
     POST delete {id, account?, scope}   deleted in UNDO_WAIT seconds -> {pending}; POST undo_delete {pending}
     POST rsvp {id, response, scope, account?}   the user's answer to an invitation, as that account -> {event}
     POST freebusy {emails, start, end, minutes?}   {busy, errors, slots}
-    POST ask {kind, text?, event?, day?}    its own agent asked (quick_add | find_time | brief | prep) -> {ask}
+    POST ask {kind, text?, day?}    its own agent asked (quick_add | find_time | brief) -> {ask}
+    POST tell {text, event?, account?, proposal?, slot?}   the user's words from a "Tell agent" box, sent as they are
+                                    to its own agent with what was selected: an event (an occurrence's id), an agent's
+                                    suggestion, or an empty slot {start, end (ms, or days with all_day), cal}
+                                    -> {ask, channel, held}
     POST drop_ask {id}
     POST proposal {id, action: accept | discard | done, changed?, event?}
     POST settings {...}             -> {settings}
@@ -65,7 +69,8 @@ class Calendar(Assist, Core):            # (Assist's hooks first: changed_by_oth
                 "tz": self.tz_name() or "UTC", "now": time.time(), "asks": self.asks_shown(),
                 "proposals": self.proposals_shown(), "attached": attached,
                 "agent": {"channel": self.own_channel(), "error": self.store.get("agent_error") or "",
-                          "held": os.environ.get("GALAXIA_CALENDAR_AGENTS", "").lower() == "held"},
+                          "held": os.environ.get("GALAXIA_CALENDAR_AGENTS", "").lower() == "held",
+                          "none": not self.instances() and not self.own_channel()},
                 "invitations": self.invitations()}
 
     def invitations(self) -> list:
@@ -249,6 +254,10 @@ def setup(galaxia, make_provider=None) -> Calendar:
     def ask_agent(here, ask):
         ask = _object(ask)
         return {"ask": app.ask(str(ask.get("kind") or ""), ask, here)}
+
+    @galaxia.requests.post("tell")
+    def tell(here, ask):
+        return app.tell(_object(ask), here)
 
     @galaxia.requests.post("drop_ask")
     def drop_ask(here, ask):

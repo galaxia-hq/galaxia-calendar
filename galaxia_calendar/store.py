@@ -1,6 +1,6 @@
 """Calendar's local cache, calendar.db in the app's data folder (SQLite): what each account's provider last gave -- its
 calendars and their events, each event as the provider's JSON (a series once, with its changed occurrences) -- the
-sync tokens, and the app's own records: settings, the accounts, agents' proposals, prep notes and daily briefs, asks
+sync tokens, and the app's own records: settings, the accounts, agents' proposals, notes kept on events and daily briefs, asks
 of its own agent, reminders and items already told or notified. Safe from any thread (one connection, one lock).
 
 A calendar is kept by its key, "<account>|<calendar id>" (core.ckey): two accounts may each hold a calendar of the
@@ -261,7 +261,7 @@ class Store:
         return [json.loads(r[0]) for r in self._all("select data from proposals where ask = ? order by created",
                                                     (ask,))]
 
-    # -- notes: a prep note (key "prep:<event id>") or a daily brief ("brief:<YYYY-MM-DD>")
+    # -- notes: a note an agent kept on an event (key "prep:<event id>") or a daily brief ("brief:<YYYY-MM-DD>")
 
     def put_note(self, key: str, kind: str, data: dict) -> dict:
         data = {**data, "at": time.time()}
@@ -276,7 +276,7 @@ class Store:
     def note_keys(self, kind: str) -> List[str]:
         return [r[0] for r in self._all("select key from notes where kind = ?", (kind,))]
 
-    # -- asks of the app's own agent (quick add, find a time, brief, prep)
+    # -- asks of the app's own agent (quick add, find a time, brief) and what the user told it ("tell")
 
     def add_ask(self, kind: str, data: dict) -> dict:
         aid = "a" + uuid.uuid4().hex[:8]

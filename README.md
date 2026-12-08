@@ -17,12 +17,20 @@ writes on its own.
   autocomplete, video, reminders, color, busy/free and visibility, plus a Find a time tab with everyone's free/busy.
 - **Keys:** `d` `w` `m` `a` `x` switch views, `t` today, `j`/`k` or the arrows next/previous, `c` create, `e` edit,
   Delete to delete, `/` search, `q` quick add, ⌘K for every command.
+- **Tell the agent:** every event's details, an agent's suggestion, and the bubble of an empty slot you click or drag
+  have a "Tell the agent…" box. What you type goes, as you wrote it, to Calendar's own agent with what you selected:
+  "add Maya to this", "move this to tomorrow same time", "book a room and invite Maya", "block this for focus". The
+  agent answers with a suggestion, a note on the event, or a question in the panel. It's your own message, so no AI
+  setting turns it off.
 - **AI, by the app's own agent** (shown with Galaxia's mark): quick add in plain words ("Lunch with Maya Fri 1pm at
-  Nopa" is read at once; what the app can't read goes to the agent), finding a time with AI, a daily brief each
-  morning, and meeting prep notes. Each can be turned off in the settings.
+  Nopa" is read at once; what the app can't read goes to the agent), finding a time with AI, and a daily brief each
+  morning. Each can be turned off in the settings.
 - **Agents working with Calendar** read your calendar and propose: new events, changes, deletions and answers to
-  invitations. Each shows as a ghost event with Accept, Edit and Discard, and the agent is told what you chose.
-  Nothing is written to Google, and no invitation goes out, until you accept.
+  invitations. A change can be any detail the editor has: time, title, place, description (or text added under it),
+  guests (added or taken off, everyone else kept with their answers), video, repeat, reminders, colour, busy/free,
+  visibility, what guests may do, or another calendar of the same account. Each shows as a ghost event with Accept,
+  Edit and Discard, listing each change, and the agent is told what you chose. Nothing is written to Google, and no
+  invitation goes out, until you accept; then Google emails the guests, as when you save in the editor.
 - **Notifications:** reminders ("Design review in 10 min · Join"), invitations, and the daily brief.
 
 An app of [Galaxia](https://github.com/galaxia-hq/Galaxia) (`app.toml`: what it is, its tools, what it may do). Its

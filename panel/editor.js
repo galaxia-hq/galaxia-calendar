@@ -48,9 +48,12 @@ function fresh(f) {
   };
 }
 
-function fromProposal(p) {
+/** The editor on an agent's suggestion: a new event as it proposes it, or the event it changes (`base`, as it is now)
+ * with each change on it -- guests added and taken off (the rest kept, with their answers), text added under the
+ * description, reminders, colour, busy/free, visibility, what guests may do, its calendar. */
+function fromProposal(p, base) {
   const f = p.fields || {};
-  const base = p.action === "change" ? S.events.find((o) => o.id === p.target) : null;
+  base = p.action === "change" ? base || S.events.find((o) => o.id === p.target) || null : null;
   const e = base ? fromOcc(base, false) : fresh({});
   if (f.title !== undefined) e.title = f.title;
   if (f.start !== undefined) {
@@ -65,11 +68,23 @@ function fromProposal(p) {
   }
   if (f.location !== undefined) e.location = f.location;
   if (f.description !== undefined) e.description = f.description;
-  if (f.attendees) e.attendees = f.attendees.map((a) => ({ email: a.email, name: "", status: "needsAction" }));
-  if (f.video) e.video = true;
+  if (f.description_add) e.description = e.description.trim() ? `${e.description.replace(/\s+$/, "")}\n\n${f.description_add}` : f.description_add;
+  const was = new Map(e.attendees.map((a) => [a.email.toLowerCase(), a]));
+  if (f.attendees) e.attendees = f.attendees.map((a) => was.get(a.email.toLowerCase()) || { email: a.email, name: "", status: "needsAction" });
+  if (f.remove_attendees) e.attendees = e.attendees.filter((a) => !f.remove_attendees.some((r) => r.email.toLowerCase() === a.email.toLowerCase()));
+  for (const a of f.add_attendees || [])
+    if (!e.attendees.some((x) => x.email.toLowerCase() === a.email.toLowerCase())) e.attendees.push({ email: a.email, name: a.name || "", status: "needsAction" });
+  if (f.video !== undefined) e.video = !!f.video;
   if (f.recurrence && f.recurrence.length) e.rrule = String(f.recurrence[0]).replace(/^RRULE:/i, "");
+  if (f.reminders) e.reminders = JSON.parse(JSON.stringify(f.reminders));
+  if (f.colorId !== undefined) e.colorId = f.colorId || "";
+  if (f.transparency) e.transparency = f.transparency;
+  if (f.visibility) e.visibility = f.visibility;
+  for (const k of ["guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests"]) if (f[k] !== undefined) e[k] = !!f[k];
+  if (f.to_cal && base) e.cal = f.to_cal;
   if (p.cal && !base) e.cal = p.cal;
   e.proposal = p.id;
+  e.scope = p.scope || "this";
   e.why = p.why;
   e.by = p.by;
   return e;
@@ -80,7 +95,7 @@ export function openEditor(opts = {}) {
   A.closeBubble();
   if (opts.occ) E = fromOcc(opts.occ, false);
   else if (opts.copy) E = fromOcc(opts.copy, true);
-  else if (opts.proposal) E = fromProposal(opts.proposal);
+  else if (opts.proposal) E = fromProposal(opts.proposal, opts.base);
   else E = fresh(opts.fresh || {});
   E.start = JSON.stringify(payload());
   const box = $("editor");
@@ -412,7 +427,7 @@ async function save() {
   const o = E.occ;
   let scope = "this";
   if (o.series) {
-    scope = await askScope("Edit", ["this", "following", "all"]);
+    scope = await askScope("Edit", ["this", "following", "all"], E.scope);       // (a suggestion's own, first)
     if (!scope) return;
   }
   const send = { ...ev };
