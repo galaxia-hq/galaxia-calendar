@@ -31,6 +31,7 @@ BUSY_FRESH = 300.0         # seconds what was fetched of someone's calendar is u
 MARGIN_DAYS = 7            # days fetched each side of the range shown: the next week needs no call
 MOST_DAYS = 56             # days asked of Google in one call (free/busy takes a few weeks at a time)
 KEEP_PEEKS = 21 * 86400    # seconds a fetched day is kept, for offline
+ACCESS_FRESH = 3600.0      # seconds a person found to share free/busy only (or nothing) isn't asked for events again
 MOST_PEOPLE = 8            # people looked up at once
 
 
@@ -39,6 +40,7 @@ class People:
         self._peek_lock = threading.Lock()
         self._shown_range: Optional[Tuple[int, int]] = None      # the range the panel last asked about
         self._others_said = ""
+        self._access: Dict[Tuple[str, str], Tuple[str, float]] = {}   # (account, person) -> (what they share, when)
 
     # -- what is kept of others, a day at a time
 
@@ -131,11 +133,15 @@ class People:
         tz = self.tz()
         out = {}
         for w in whos:
-            try:
-                r = a.pv.read(w, t0, t1)
-            except NotShared:
-                r = None
+            known, at = self._access.get((a.email, w), ("", 0.0))
+            r = None
+            if known == "full" or time.time() - at > ACCESS_FRESH:   # (free/busy only, lately: not asked again)
+                try:
+                    r = a.pv.read(w, t0, t1)
+                except NotShared:
+                    r = None
             if r is not None and r.get("access") != "freeBusyReader":
+                self._access[(a.email, w)] = ("full", time.time())
                 evs = []
                 for e in r.get("events") or []:
                     if e.get("status") == "cancelled" or not e.get("start"):
@@ -145,6 +151,8 @@ class People:
                 continue
             fb = self._fetch_busy(a, [w], t0, t1)[w]
             out[w] = {**fb, "name": (r or {}).get("name") or ""}
+            if not known or known == "full":
+                self._access[(a.email, w)] = (fb["access"], time.time())
         return out
 
     # -- busy-only calendars

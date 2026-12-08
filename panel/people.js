@@ -25,27 +25,56 @@ function svg(markup) {
   return s;
 }
 
-// -- fetched for the range shown
+// -- fetched for the range shown: asked with the grid's own events (main.js's load), drawn with them when they come
+// quickly, else drawn when they come; a person picked or dropped, or the backend's "others", asks again
 
-let asked = 0;
-export async function loadOverlay() {
-  if (!S.range) return;
+let asked = 0, gridSig = "", sideSig = "", pressed = false, owed = { grid: false, side: false };
+
+/** Others over [start, end) asked of the backend and kept in S -> whether this answer is the latest asked. */
+export async function fetchOverlay(start, end) {
   const mine = ++asked;
-  const [start, end] = S.range;
   try {
     const r = await get("overlay", { start, end, people: S.people.map((p) => p.email).join(",") });
-    if (mine !== asked) return;
+    if (mine !== asked) return false;
     S.busyCals = r.busy || [];
     for (const got of r.people || []) {
       const p = S.people.find((x) => x.email === got.email);
       if (p) Object.assign(p, { ...got, name: got.name || p.name, loading: false });
     }
   } catch (err) {
-    if (mine !== asked) return;
+    if (mine !== asked) return false;
     for (const p of S.people) if (p.loading) Object.assign(p, { loading: false, access: p.access || "unknown", error: err.message || String(err) });
   }
-  A.renderView();
-  A.drawSide();
+  return true;
+}
+
+const sigs = () => [
+  JSON.stringify([S.busyCals.map((b) => [b.cal, b.busy]), S.people.map((p) => [p.email, p.color, p.access, p.busy,
+    (p.events || []).map((o) => [o.id, o.start, o.end, o.title])])]),
+  JSON.stringify(S.people.map((p) => [p.email, p.name, p.access, p.loading, p.error, p.account])),
+];
+
+/** The grid has just been drawn with others as they are now (main.js). */
+export function drawnWithGrid() { gridSig = sigs()[0]; }
+
+/** What changed of others since drawn: the grid drawn again if their events or busy times did, the side column if
+ * the people's rows did -- once a press on the panel is over, so a click on an event isn't lost to a redraw. */
+export function drawOthers() {
+  const [g, s] = sigs();
+  if (g !== gridSig) { gridSig = g; owed.grid = true; }
+  if (s !== sideSig) { sideSig = s; owed.side = true; }
+  if (pressed) return;
+  if (owed.grid) { owed.grid = false; A.renderView(); }
+  if (owed.side) { owed.side = false; A.drawSide(); }
+}
+document.addEventListener("pointerdown", () => { pressed = true; }, true);
+for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, () => {
+  pressed = false;
+  if (owed.grid || owed.side) setTimeout(drawOthers, 60);
+}, true);
+
+export async function loadOverlay() {
+  if (S.range && (await fetchOverlay(S.range[0], S.range[1]))) drawOthers();
 }
 
 /** Occurrences of others to draw with the user's (grid.js's drawn()): busy blocks and people's events. */
@@ -183,14 +212,13 @@ async function choose(p) {
   const used = new Set([...S.people.map((x) => x.color), ...S.calendars.filter((c) => c.shown).map((c) => c.color)]);
   const color = COLORS.find((c) => !used.has(c)) || COLORS[S.people.length % COLORS.length];
   S.people.push({ email, name: p.name || email, color, access: "", loading: true, events: [], busy: [], account: "", error: "" });
-  A.drawSide();
+  drawOthers();
   loadOverlay();
 }
 
 function drop(p) {
   S.people = S.people.filter((x) => x !== p);
-  A.renderView();
-  A.drawSide();
+  drawOthers();
   $("people-input")?.focus();
 }
 
@@ -326,4 +354,4 @@ export function openOther(o, anchor) {
   pop.focus({ preventScroll: true });
 }
 
-Object.assign(A, { loadOverlay, overlay, peopleSide, calMenu, openOther });
+Object.assign(A, { loadOverlay, fetchOverlay, drawnWithGrid, drawOthers, overlay, peopleSide, calMenu, openOther });

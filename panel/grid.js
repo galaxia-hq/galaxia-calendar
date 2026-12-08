@@ -494,7 +494,7 @@ function drawMonth(box) {
       if (j < 0 || i > 6 || j < i) continue;
       pieces.push({ o, first: i, last: j, multi: o.all_day || a !== b });
     }
-    const laid = lanes(pieces.sort((x, y) => (y.multi - x.multi) || (x.o.start - y.o.start)));
+    const laid = lanes(pieces.sort((x, y) => (y.multi - x.multi) || (!!x.o.other - !!y.o.other) || (x.o.start - y.o.start)));   // (others' after the user's own: they never push theirs out)
     const cells = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(d0, i);
       const here = laid.filter((x) => x.first <= i && x.last >= i);
