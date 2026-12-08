@@ -190,7 +190,8 @@ function drawCustom() {
 function calendarPicker() {
   const own = E.occ ? E.occ.account : "";
   const cals = S.calendars.filter((c) => c.writable && (!own || c.account === own));
-  const opt = (c) => el("option", { value: c.id, selected: c.id === E.cal }, c.name);
+  const label = (c) => (multi() ? `${c.name} · ${(S.accounts.find((a) => a.email === c.account) || {}).said || c.account}` : c.name);
+  const opt = (c) => el("option", { value: c.id, selected: c.id === E.cal }, label(c));   // (the account said: closed, only the option shows)
   const groups = S.accounts.filter((a) => cals.some((c) => c.account === a.email));
   return el("select", { "aria-label": "Calendar", class: "e-cal", onchange: (e) => { E.cal = e.target.value; draw(); } },
     ...(multi() ? groups.map((a) => el("optgroup", { label: a.label ? `${a.label} · ${a.email}` : a.email },

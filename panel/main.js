@@ -325,7 +325,7 @@ galaxia.ui.onMessage((m) => {
   } else if (m.kind === "accounts") loadState().then(load);
   else if (m.kind === "synced") { if (S.setup) S.setup.last_sync = m.at; if (m.changed) { loadState(); load(); } }
   else if (m.kind === "changed") { load(); loadState(); }
-  else if (m.kind === "settings") { if (takeSettings(m.settings)) { renderAll(); load(); } }
+  else if (m.kind === "settings") { if (takeSettings(m.settings)) { renderAll(); load(); A.loadBrief(); } }   // (the day's brief: another zone, AI on or off)
   else if (m.kind === "asks" || m.kind === "proposals") loadState().then(() => { render(); A.refreshPop(); A.loadBrief(); });
   else if (m.kind === "note") {
     if (String(m.key).startsWith("brief:")) { loadState().then(() => A.loadBrief()); }

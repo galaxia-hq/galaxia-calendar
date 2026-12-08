@@ -301,6 +301,7 @@ test("the event both accounts have: drawn once, marked with both", async ({ page
   await expect(dinner).toHaveAttribute("aria-label", /in Work and Personal/);
   await dinner.click();
   await expect(panel.locator("#pop")).toContainText("Also in Personal");
+  await expect(panel.locator("#pop .p-guests")).toContainText("(you · Personal)");      // the personal account, a guest
   const occ = (await api(panel, instance, "event?id=teamdinner")).event;
   expect([occ.account, occ.accounts]).toEqual([WORK, [WORK, HOME]]);
   await panel.locator("body").press("Escape");
@@ -592,7 +593,7 @@ test("the editor: every field, the calendar picker by account, Find a time, save
   await api(panel, instance, "delete", { id: o.id, account: o.account, scope: "all", now: true });
   await ev(panel, "Lunch with Leo").click();
   await panel.locator("#pop").getByRole("button", { name: /^Edit event/ }).click();
-  await expect(ed.getByLabel("Calendar", { exact: true }).locator("option")).toHaveText(["Alex Rivera", "Product team"]);
+  await expect(ed.getByLabel("Calendar", { exact: true }).locator("option")).toHaveText(["Alex Rivera · Work", "Product team · Work"]);
   // the editor's AI line: Find a time with AI asks the agent, and closes the editor
   await ed.getByRole("tab", { name: "Find a time" }).click();
   await ed.getByLabel("Find a time with AI").fill("an hour with Leo next week");

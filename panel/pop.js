@@ -129,7 +129,8 @@ export function openPop(o, anchor) {
     const summary = [counts.accepted && `${counts.accepted} yes`, counts.tentative && `${counts.tentative} maybe`,
       counts.declined && `${counts.declined} no`, counts.needsAction && `${counts.needsAction} awaiting`].filter(Boolean).join(", ");
     const list = el("ul", { class: "p-guests" }, ...others.map((a) => el("li", {},
-      face(a), el("span", { class: "g-name" }, a.name || a.email, a.self ? " (you)" : "",
+      face(a), el("span", { class: "g-name" }, a.name || a.email,
+        a.self ? " (you)" : accountOf(a.email) ? ` (you · ${accountName(a.email)})` : "",
         a.organizer ? el("span", { class: "g-role" }, "Organizer") : a.optional ? el("span", { class: "g-role" }, "Optional") : null),
       el("span", { class: "sr" }, `, ${said[a.status] || a.status}`))));
     body.push(row("people", el("div", { class: "p-strong" }, `${others.length} guest${others.length === 1 ? "" : "s"}`),

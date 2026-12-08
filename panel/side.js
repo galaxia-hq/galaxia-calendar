@@ -254,6 +254,7 @@ async function set(k, v) {
     A.takeSettings(r.settings);
     if (k === "default_account" || k === "default_calendar") await A.loadState();   // (where new events go)
     A.renderAll();
+    if (k === "timezone" || k === "ai_brief" || k === "week_start") A.loadBrief();
   } catch (err) {
     failed(err, "Couldn't save that setting");
     drawSettings();

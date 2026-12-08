@@ -117,7 +117,7 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Location, Description | saved | C "the editor: every field…" | works |
 | Add Google Meet / Don't add / Remove / Join | video on or off | C "the editor: every field…", C "the editor's video…" | works |
 | Notifications: number, unit, remove, Add notification | reminders | C "the editor: every field…" | works |
-| Calendar | every account's calendars, grouped by account; an event already made, only its own account's | C "the editor: every field…", C "accounts…" | works (new) |
+| Calendar | every account's calendars, grouped by account, each said with its account; an event already made, only its own account's | C "the editor: every field…", C "accounts…" | works (new) |
 | Event colour, Show as, Visibility | saved | C "the editor: every field…" | works |
 | Add guests (autocomplete, arrows, Enter, comma), Remove guest | the guest list; an address checked | C "the editor: every field…" | works |
 | Guest permissions | modify, invite, see guests | C "the editor: every field…" | works |
@@ -159,10 +159,10 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Cancel (waiting for Google) | the sign-in given up | G | works (new) |
 | New events go to (account), Default calendar | where new events go | C "accounts…" | **fixed**: the editor took the change only after a reload |
 | Calendars shown, by account | shows or hides a calendar | C "accounts…" | works |
-| Week starts on, Time zone, Second time zone, Default length, Default notification, Tell agents about | saved, drawn | C "settings…" | **fixed**: a choice made by keyboard lost the focus |
+| Week starts on, Time zone, Second time zone, Default length, Default notification, Tell agents about | saved, drawn | C "settings…", K "the command palette and the settings" | **fixed**: a choice made by keyboard lost the focus; two quick changes could leave the older one shown (a change's telling came after the next change's answer); another time zone hid the day's brief until a reload |
 | Working hours, Brief time | saved | C "settings…" | works |
 | Working days | saved | C "settings…" | works |
-| AI switches (quick add, find a time, brief, prep, agents' suggestions), Notifications on the computer | saved; what they turn off goes | C "settings…" | works |
+| AI switches (quick add, find a time, brief, prep, agents' suggestions), Notifications on the computer | saved; what they turn off goes, and comes back | C "settings…" | **fixed**: the daily brief switched off and on again stayed hidden until a reload |
 
 ## Connecting to Google (G)
 
