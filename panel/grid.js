@@ -61,6 +61,7 @@ export function drawn() {
     out.push(p ? { ...o, ...p } : o);
   }
   for (const [id, p] of S.pending) if (p.made && !S.events.some((o) => o.id === id)) out.push(p.made);
+  for (const x of A.overlay ? A.overlay() : []) out.push(x);     // others' events and busy times (people.js)
   for (const g of ghosts()) out.push(g);
   return out;
 }
@@ -111,6 +112,7 @@ A.renderView = render;
 
 function evClasses(o) {
   const c = ["ev"];
+  if (o.other) c.push(o.other.kind === "busy" ? "ev-busy" : "ev-other");
   if (o.ghost) c.push("ghost");
   if (o.quick) c.push("ghost", "quick");
   if (o.rsvp === "needsAction") c.push("ev-invite");
@@ -127,7 +129,8 @@ function evClasses(o) {
 
 function label(o) {
   const t = o.title || "(No title)";
-  const also = (o.accounts || []).length > 1 ? `, in ${o.accounts.map(accountName).join(" and ")}` : "";
+  const also = (o.accounts || []).length > 1 ? `, in ${o.accounts.map(accountName).join(" and ")}`
+    : o.other ? `, ${o.other.name || o.other.email}${o.other.kind === "busy" ? ", free/busy only" : "'s calendar"}` : "";
   if (o.all_day) return `${t}, all day${also}`;
   return `${t}, ${spanLabel(minutesOf(o.start, S.tz), minutesOf(o.end, S.tz) || DAY_MIN)}${o.location ? `, ${o.location}` : ""}${also}`;
 }
@@ -288,6 +291,7 @@ function openOf(node) {
   const o = find(node.dataset.id);
   if (!o) return;
   S.sel = o.id;
+  if (o.other) return A.openOther(o, node);
   if (o.ghost) return A.openProposal(o.ghost, node);
   if (o.quick) return A.quickBubble(node);
   A.openPop(o, node);
@@ -490,7 +494,7 @@ function drawMonth(box) {
       if (j < 0 || i > 6 || j < i) continue;
       pieces.push({ o, first: i, last: j, multi: o.all_day || a !== b });
     }
-    const laid = lanes(pieces.sort((x, y) => (y.multi - x.multi) || (x.o.start - y.o.start)));
+    const laid = lanes(pieces.sort((x, y) => (y.multi - x.multi) || (!!x.o.other - !!y.o.other) || (x.o.start - y.o.start)));   // (others' after the user's own: they never push theirs out)
     const cells = Array.from({ length: 7 }, (_, i) => {
       const d = addDays(d0, i);
       const here = laid.filter((x) => x.first <= i && x.last >= i);

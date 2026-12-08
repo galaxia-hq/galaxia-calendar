@@ -15,6 +15,12 @@ NotFound 404):
     GET  event?id=&account=         {event, note}
     GET  search?q=                  {events}
     GET  people?q=                  {people}: guests met before, for autocomplete
+    GET  overlay?start=&end=&people=&account=   others beside the user's calendars (people.py): the busy blocks of
+                                    the free/busy-only calendars shown, and each person looked up (addresses or
+                                    names, comma separated) -> {busy: [{cal, busy, error, at}], people: [{email, name,
+                                    account, access: full | busy | none | unknown, events, busy, kept, error}]}
+    POST keep {email, account?}     a person's calendar added to the account's list -> {calendar, busy_only, name}
+    POST unsubscribe {cal}          a calendar shared with the user taken off its account's list -> {removed}
     GET  brief?day=YYYY-MM-DD       {day, note, facts, ask}
     POST view {view, date, start, end, event}   what the panel shows: agents' "open", told to them after 2 s
     POST create {cal, event, proposal?}         a new event -> {event}
@@ -51,13 +57,15 @@ from galaxia_app import GalaxiaError, Invalid, ToolResult, connect
 
 from galaxia_calendar.assist import Assist
 from galaxia_calendar.core import UNDO_WAIT, Core
+from galaxia_calendar.people import People
 from galaxia_calendar.times import at_midnight, from_ms, parse_day
 
 
-class Calendar(Assist, Core):            # (Assist's hooks first: changed_by_others, answered_invite)
+class Calendar(People, Assist, Core):    # (the hooks first: refresh_others; changed_by_others, answered_invite)
     def __init__(self, galaxia, make_provider=None):
         Core.__init__(self, galaxia, make_provider)
         self._assist_init()
+        self._people_init()
 
     def state(self, instance) -> dict:
         try:
@@ -190,6 +198,19 @@ def setup(galaxia, make_provider=None) -> Calendar:
     @galaxia.requests.get("people")
     def people(here, q):
         return {"people": app.people(q.get("q", ""))}
+
+    @galaxia.requests.get("overlay")
+    def overlay(here, q):
+        return app.overlay(q)
+
+    @galaxia.requests.post("keep")
+    def keep(here, ask):
+        ask = _object(ask)
+        return app.keep_person(str(ask.get("email") or ""), str(ask.get("account") or "") or None)
+
+    @galaxia.requests.post("unsubscribe")
+    def unsubscribe(here, ask):
+        return app.remove_calendar(str(_object(ask).get("cal") or ""))
 
     @galaxia.requests.get("brief")
     def brief(here, q):

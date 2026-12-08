@@ -7,7 +7,7 @@ it does, in the panel and in the backend's state, which is read from its routes 
 agent is told is checked in the Python tests (`tests/test_calendar.py`), and once with a real agent (below).
 
 **Checked by:** the browser test in `e2e/controls.spec.ts` (C), `e2e/google.spec.ts` (G), `e2e/google-setup.spec.ts`
-(S) or `e2e/calendar.spec.ts` (K), named by its title. All run in Chromium, Firefox and WebKit.
+(S), `e2e/calendar.spec.ts` (K) or `e2e/people.spec.ts` (P), named by its title. All run in Chromium, Firefox and WebKit.
 
 **Result:** "works", or "fixed" with what was wrong (each fix is in the commit's message too).
 
@@ -56,6 +56,26 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | An account's header | folds or unfolds that account's calendars (its name, address, state) | C "the side column…" | works (new) |
 | A calendar's checkbox | shows or hides that calendar, saved; mouse and Space | C "the side column…" | **fixed**: by keyboard the focus was lost when the column was drawn again |
 | Settings (narrow) | the settings | C "a narrow panel…" | works |
+
+## Other people's calendars
+
+Looked up with "Search for people", or shared with the user as free/busy only (`people.js`; the backend's
+`people.py`). None of it counts as the user's own time (Python `test_others_never_count_as_the_users_time`).
+
+| Control | Where | What it does | Checked by | Result |
+|---|---|---|---|---|
+| Search for people | column, under the mini month | people met before suggested as you type; ↓ ↑ move, Enter or a click picks, Esc closes the list, then clears | P "search for people…" | works (new) |
+| An address typed in full | Search for people | "Look up <address>": anyone, met before or not | P "search for people…" | works (new) |
+| Someone already shown, or in the list | Search for people | said so in a toast; a calendar in the list but hidden is shown | P "search for people…", P "keep someone's calendar…" | works (new) |
+| A person's row | column, under People | their colour, name and what they share (Free/busy only, or "Doesn't share their calendar with you"); its tooltip names the account that reads it | P "search for people…" | works (new) |
+| Keep | a person's row | their calendar added to that account's calendar list (Google's "Other calendars"), shown, and synced | P "keep someone's calendar…" | works (new) |
+| × | a person's row | takes them off the grid (until looked up again) | P "search for people…" | works (new) |
+| A person's event | Day, Week, 3 days, Month, Schedule | its popover: read only, "<name>'s calendar"; no edit, delete or answer | P "search for people…" | works (new) |
+| A busy block | every view | its popover: "Busy · <name> · only free/busy is shared", Find a time with them | P "search for people…", P "a calendar shared as free/busy only…" | works (new) |
+| Find a time with them | a busy block's popover | the editor's Find a time with that person | P "search for people…" | works (new) |
+| A free/busy-only calendar's checkbox | column, Other calendars | shows or hides its busy blocks | P "a calendar shared as free/busy only…" | works (new) |
+| A shared calendar's ⋮ | column, a calendar not the user's own (on hover or focus) | its menu: Remove from list | P "keep someone's calendar…" | works (new) |
+| Remove from list | that menu | asks first (Cancel / Remove); takes it off the account's list in Google, nothing of theirs changed | P "keep someone's calendar…" | works (new) |
 
 ## The views
 

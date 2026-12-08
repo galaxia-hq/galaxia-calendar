@@ -150,6 +150,8 @@ class Assist:
     # -- changes made by others, told to agents; invitations and reminders, to the user
 
     def changed_by_others(self, a: Account, key: str, items: List[dict]) -> None:
+        if next((c["person"] for c in self.calendars(a.email) if c["id"] == key), False):
+            return                                          # a colleague's calendar the user keeps: not their news
         tz = self.tz()
         now = time.time()
         told = []
@@ -282,8 +284,11 @@ class Assist:
         tz = self.tz()
         occs = self.occurrences(from_ms(n - 5 * 60000, UTC), from_ms(n + 26 * 3600000, UTC))
         show = ["ag", "system"] if self.settings()["notify_system"] else ["ag"]
+        owned = self.owned(writable=True)                  # (a family or team calendar the user adds to: theirs too)
         for o in occs:
             if o["all_day"] or o["rsvp"] == "declined" or o["start"] < n - 60000:
+                continue
+            if not self.users_time(o, owned):              # someone else's event: not the user's to be reminded of
                 continue
             for m in sorted(self.reminder_minutes(o), reverse=True):
                 if not (o["start"] - m * 60000 <= n):
@@ -335,9 +340,13 @@ class Assist:
         timed events over by then left out."""
         tz = self.tz()
         t0, t1 = at_midnight(day, tz), at_midnight(day + timedelta(days=1), tz)
+        owned = self.owned()
+        cals = {x["id"]: x for x in self.calendars()}
         evs = [o for o in self.occurrences(t0, t1) if o["rsvp"] != "declined"
-               and (after is None or o["all_day"] or o["end"] > after)]
-        timed = [o for o in evs if not o["all_day"] and o["transparency"] != "transparent"]
+               and (after is None or o["all_day"] or o["end"] > after) and not (
+               not self.users_time(o, owned) and all((cals.get(x["cal"]) or {}).get("person") for x in o["copies"]))]
+        mine = [o for o in evs if self.users_time(o, owned)]  # (facts about the user's own time only: not others')
+        timed = [o for o in mine if not o["all_day"] and o["transparency"] != "transparent"]
         facts = []
         for i, a in enumerate(timed):
             for b in timed[i + 1:]:
@@ -614,14 +623,18 @@ class Assist:
             data.update(proposal=p["id"], title=title)
         else:
             s = self._slot(ask.get("slot"))
-            about = "an empty slot they selected in the calendar"
-            sel = self._selected_slot(s)
+            other = " ".join(str((ask.get("slot") or {}).get("other") or "").split())[:120]
+            busy = (ask.get("slot") or {}).get("other_kind") != "event"
+            about = (f"a time in {other}'s calendar they selected ({'busy' if busy else 'one of their events'})"
+                     if other else "an empty slot they selected in the calendar")
+            sel = self._selected_slot(s, other, busy)
             cal = next((c for c in self.calendars() if c["id"] == s["cal"]), None)
             how = ('For a new event there, propose action "create" with this start and end' +
                    (f', calendar "{cal["name"]}"' + (f', account "{cal["account"]}"' if self.multi() else "")
                     if cal else ""))
             day = s["day0"] if s["all_day"] else from_ms(s["start"], tz).date().isoformat()
-            said = {"kind": "tell_slot", "fields": {"what": "Empty slot", "when": _said_at(s, tz), "day": day}}
+            said = {"kind": "tell_slot", "fields": {"what": (f"{other}: busy" if busy else f"{other}'s event") if other
+                                                    else "Empty slot", "when": _said_at(s, tz), "day": day}}
             data.update(slot={k: s[k] for k in ("start", "end", "all_day", "cal")})
         rec = self.store.add_ask("tell", data)
         quoted = "\n".join(f"  {ln}" for ln in words.splitlines())
@@ -672,8 +685,18 @@ class Assist:
         s["cal"] = cal if any(c["id"] == cal for c in self.calendars()) else ""
         return s
 
-    def _selected_slot(self, s: dict) -> str:
+    def _selected_slot(self, s: dict, other: str = "", busy: bool = True) -> str:
+        """An empty slot -- or a time another person is busy or has an event (`other`: their name, from Search for people
+        or a calendar shared free/busy only) -- as its "Tell agent" box sends it."""
         tz = self.tz()
+        if other:
+            out = [f"What they selected: {_said_at(s, tz)} ({self.tz_name() or 'UTC'}), " +
+                   (untrusted("the person's name, as their calendar gives it", other) + "\nThat person is busy then: only "
+                    "their free/busy is shared with the user" if busy else
+                    untrusted("the person's name, as their calendar gives it", other) + "\nOne of that person's events "
+                    "(their calendar, read only; calendar_list with their address reads it)") +
+                   ". It is someone else's time, not the user's; the user may or may not be free then (calendar_free)."]
+            return "\n".join(out)
         out = [f"What they selected: an empty slot, {_said_at(s, tz)} ({self.tz_name() or 'UTC'}), no event in it."]
         if s["all_day"]:
             out.append(f'- As calendar_propose takes it: start "{s["day0"]}", end "{s["day1"]}" (all day; the end is '
@@ -864,6 +887,8 @@ class Assist:
         if o["repeat"]:
             more.append(o["repeat"].lower())
         cal = next((c["name"] for c in self.calendars() if c["id"] == o["cal"]), "")
+        if not self.users_time(o):
+            more.append("someone else's calendar, not the user's time")
         if self.multi():
             more.append(f"calendar {cal} ({o['account']})" if cal else o["account"])
             if len(o.get("accounts") or []) > 1:
@@ -931,6 +956,9 @@ class Assist:
         tz = self.tz()
         if not self.live() and not self.store.calendars():
             raise Refused("Calendar isn't connected yet: ask the user to sign in with Google in the Calendar panel")
+        other = self.list_other(args)                       # (a person's calendar, or a free/busy-only one: people.py)
+        if other is not None:
+            return other
         now = datetime.fromtimestamp(time.time(), tz)
         q = str(args.get("query") or "").strip()
         limit = max(1, min(int(args.get("limit") or 60), 300))

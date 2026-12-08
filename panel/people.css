@@ -1,0 +1,52 @@
+/* Other people's calendars (people.js): "Search for people", the People list, the busy blocks of calendars shared as
+   free/busy only (hatched, so they read as not-an-event), the "Other calendars" heading and a shared calendar's menu. */
+.pp-search { position: relative; display: flex; align-items: center; }
+.pp-search input { width: 100%; height: 36px; border-radius: 8px; border: 1px solid transparent; background: var(--wash); padding: 0 10px 0 34px;
+  outline: none; font-size: 13px; color: var(--ink); }
+.pp-search input:focus { border-color: var(--accent-line); background: var(--surface); }
+.pp-ic { position: absolute; left: 9px; color: var(--ink-2); display: grid; place-items: center; pointer-events: none; }
+.pp-sugg { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 45; background: var(--surface); border-radius: 10px;
+  box-shadow: var(--shadow-lg); padding: 4px 0; max-height: 280px; overflow-y: auto; }
+.pp-opt { display: flex; align-items: center; gap: 9px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+.pp-opt[aria-selected="true"], .pp-opt:hover { background: var(--wash); }
+.pp-face { width: 24px; height: 24px; border-radius: 50%; background: var(--c); color: #fff; display: grid; place-items: center;
+  font-size: 11px; font-weight: 600; flex: none; }
+.pp-o-t { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pp-o-m { font-size: 11.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
+.pp-none { padding: 6px 12px; font-size: 12.5px; color: var(--ink-2); }
+.pp-none:empty { display: none; }
+.people h3 { margin-bottom: 2px; }
+.pp-row { display: flex; align-items: center; gap: 9px; padding: 3px 2px 3px 6px; border-radius: 6px; min-height: 34px; }
+.pp-row:hover { background: var(--wash); }
+.pp-dot { width: 14px; height: 14px; border-radius: 3px; background: var(--c); flex: none; }
+.pp-dot.hatch, .p-swatch.hatch {
+  background: repeating-linear-gradient(-45deg, var(--c) 0 2.5px, color-mix(in srgb, var(--c) 30%, var(--surface)) 2.5px 5px); }
+.pp-row.off .pp-dot { background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent); }
+.pp-who { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
+.pp-name { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-sub { font-size: 11.5px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 5px; }
+.pp-sub .spin { width: 9px; height: 9px; }
+.pp-sub.err { color: color-mix(in srgb, var(--critical) 80%, var(--ink)); }
+.pp-keep { height: 24px; padding: 0 9px; font-size: 12px; flex: none; }
+.pp-x { width: 26px; height: 26px; }
+.pp-x svg { width: 15px; height: 15px; }
+.cal-sub { font-size: 11.5px; font-weight: 600; color: var(--ink-2); padding: 8px 6px 2px; }
+.cal-more { width: 24px; height: 24px; margin: -3px -4px -3px 0; opacity: 0; }
+.calrow:hover .cal-more, .cal-more:focus-visible, .cal-more[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .cal-more { opacity: 1; } }
+
+/* busy blocks: the calendar's colour, hatched and pale, under the user's own events where they overlap; never dragged */
+.ev.ev-busy { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--c) 30%, var(--surface)) 0 5px,
+  color-mix(in srgb, var(--c) 13%, var(--surface)) 5px 10px); color: color-mix(in srgb, var(--c) 50%, var(--ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent), 0 0 0 1px var(--surface); }
+.ev.ev-busy:not(:hover):not(.ev-open):not(:focus-visible) { z-index: 0; }
+:root[data-ag-theme="dark"] .ev.ev-busy { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--c) 38%, var(--surface)) 0 5px,
+  color-mix(in srgb, var(--c) 17%, var(--surface)) 5px 10px); color: color-mix(in srgb, var(--c) 35%, var(--ink)); }
+.ev.ev-busy .ev-title { font-weight: 600; }
+.ev.ev-busy.ev-past { opacity: .5; }
+.ev.ev-busy.ev-open { box-shadow: inset 0 0 0 1.5px var(--c), 0 0 0 2px var(--surface), 0 6px 16px rgba(0, 0, 0, .22); }
+.mev.timed.ev-busy { background: transparent; box-shadow: none; color: var(--ink-2); }
+.mev.timed.ev-busy .m-dot, .s-ev.ev-busy .s-dot {
+  background: repeating-linear-gradient(-45deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 30%, var(--surface)) 2px 4px); }
+.ev.ev-other { cursor: pointer; }
+.p-reader { padding-left: 36px; margin-top: -4px; }

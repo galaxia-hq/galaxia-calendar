@@ -8,6 +8,7 @@ import { eff, render, span, step, tickNow } from "./grid.js";
 import "./pop.js";
 import "./editor.js";
 import "./ai.js";
+import "./people.js";
 import { drawBar, drawSide, openPalette, openSettings, openViewMenu, toggleSide } from "./side.js";
 
 const galaxia = await Galaxia.connect();
@@ -26,6 +27,7 @@ export function takeSettings(s) {
 }
 
 let loading = 0, stating = 0;
+const OTHERS_WAIT = 150;     // ms the grid waits at most for others' calendars, so they don't move it a moment later
 export async function loadState() {
   const mine = ++stating;
   try {
@@ -78,6 +80,7 @@ export async function load() {
   const mine = ++loading;
   S.loading = true;
   $("view").setAttribute("aria-busy", "true");
+  const others = A.fetchOverlay ? A.fetchOverlay(start, end) : null;   // (others' calendars: asked alongside)
   try {
     const r = await get("events", { start, end });
     if (mine !== loading) return;
@@ -89,8 +92,12 @@ export async function load() {
   } finally {
     if (mine === loading) { S.loading = false; $("view").removeAttribute("aria-busy"); }
   }
-  render();
+  if (others) await Promise.race([others, new Promise((ok) => setTimeout(ok, OTHERS_WAIT))]);
+  if (mine !== loading) return;
+  render();                                          // (others drawn with the grid if they came quickly)
+  if (A.drawnWithGrid) A.drawnWithGrid();
   A.refreshPop();
+  if (others) others.then((latest) => { if (latest) A.drawOthers(); });     // (else when they come)
   if (S.mode === "compact") loadUpcoming();
 }
 
@@ -331,6 +338,7 @@ galaxia.ui.onMessage((m) => {
     if (String(m.key).startsWith("brief:")) { loadState().then(() => A.loadBrief()); }
     else { loadState(); load(); }
   } else if (m.kind === "agents") S.attached = m.attached;
+  else if (m.kind === "others") A.loadOverlay();      // (busy times of others fetched again)
   else if (m.kind === "failed") { toast(`Couldn't ${m.what}: ${m.message}`); load(); }
 });
 
