@@ -7,7 +7,9 @@ client". Drawn with the panel kit's el() into the box the app gives; what it doe
 
     GoogleSetup.draw(box, {app: "Mail", google: setup.google, signing, error,
                            post(path, body) -> Promise, signIn(clientJson, address) -> Promise, open(url),
-                           manual: [[title, href, note], ...], lead})
+                           manual: [[title, href, note], ...], openLinks(href)?, lead})
+
+(openLinks: how the manual steps' links open -- none given, in a new tab of their own.)
 
 It never sees a secret: the backend names the client by its id's first characters, a found file by its name. */
 (function () {
@@ -24,7 +26,7 @@ It never sees a secret: the backend names the client by its id's first character
   function draw(box, o) {
     const g = o.google || {};
     const auto = g.auto;
-    const err = el("div", { class: "gs-err", role: "alert" }, o.error || "");
+    const err = el("div", { class: "gs-err err", role: "alert" }, o.error || "");
     const fail = (e) => { err.textContent = (e && (e.message || e.error)) || String(e); };
     const act = async (name, fn) => {          // one action at a time; its button shows it's working
       if (mem.busy) return;
@@ -48,7 +50,8 @@ It never sees a secret: the backend names the client by its id's first character
       if (f) { area.value = await f.text(); mem.pasted = area.value; }
     });
     const manual = (o.manual || []).length ? el("ol", { class: "gs-manual" }, o.manual.map(([t, href, sub]) => el("li", {},
-      el("a", { href, onclick: (e) => { e.preventDefault(); o.open(href); } }, t), sub ? el("div", { class: "gs-sub" }, sub) : ""))) : "";
+      el("a", o.openLinks ? { href, onclick: (e) => { e.preventDefault(); o.openLinks(href); } } : { href, target: "_blank", rel: "noopener noreferrer" }, t),
+      sub ? el("div", { class: "gs-sub" }, sub) : ""))) : "";
     const other = (withSteps) => {
       const d = el("details", { class: "gs-other" }, el("summary", {}, "Use another client"),
         el("div", { class: "gs-other-in" }, withSteps ? manual : "", drop,

@@ -6,8 +6,8 @@ personal), and Google through a fake (`tests/fake_google.py`) for signing in. Ea
 it does, in the panel and in the backend's state, which is read from its routes as the panel reads them. What an
 agent is told is checked in the Python tests (`tests/test_calendar.py`), and once with a real agent (below).
 
-**Checked by:** the browser test in `e2e/controls.spec.ts` (C), `e2e/google.spec.ts` (G) or `e2e/calendar.spec.ts`
-(K), named by its title. All run in Chromium, Firefox and WebKit.
+**Checked by:** the browser test in `e2e/controls.spec.ts` (C), `e2e/google.spec.ts` (G), `e2e/google-setup.spec.ts`
+(S) or `e2e/calendar.spec.ts` (K), named by its title. All run in Chromium, Firefox and WebKit.
 
 **Result:** "works", or "fixed" with what was wrong (each fix is in the commit's message too).
 
@@ -154,7 +154,8 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Accounts: an account's name | saved; shown in the column | C "accounts…" | works (new) |
 | Accounts: an account's colour | saved | C "accounts…" | works (new) |
 | Accounts: Sign in again | Google's consent page for that account (its address offered first) | G | works (new) |
-| Accounts: Remove (asked: Cancel / Remove) | its calendars, sign-in and cache deleted | C "accounts…", G | works (new) |
+| Accounts: Remove (asked: Cancel / Remove) | its calendars and cache deleted; its sign-in turned off only when Mail doesn't use it (the confirm says which) | C "accounts…", G, S | works (new) |
+| Accounts: Connect <address> (an account Mail signed in without Calendar's access) | Google's consent page for it, its address offered first | S, Python (test_shared_signin) | new |
 | Add account | Google's consent page with the client kept (sample: its next made-up account) | C "accounts…", G | works (new) |
 | Cancel (waiting for Google) | the sign-in given up | G | works (new) |
 | New events go to (account), Default calendar | where new events go | C "accounts…" | **fixed**: the editor took the change only after a reload |
@@ -164,15 +165,26 @@ agent is told is checked in the Python tests (`tests/test_calendar.py`), and onc
 | Working days | saved | C "settings…" | works |
 | AI switches (quick add, find a time, brief, prep, agents' suggestions), Notifications on the computer | saved; what they turn off goes, and comes back | C "settings…" | **fixed**: the daily brief switched off and on again stayed hidden until a reload |
 
-## Connecting to Google (G)
+## Connecting to Google (G, S)
+
+The setup screen is shared with Mail (`panel/google-setup.js`); what it shows depends on what is there.
 
 | Control | What it does | Result |
 |---|---|---|
-| The setup steps' links | the Google Cloud console's pages, in a new tab | works |
-| The client's JSON (paste or drop a file) | checked: a Web client is refused, said why | works |
-| Sign in with Google | Google's consent page; the panel connects by itself | works |
-| Open Google's sign-in page again, Start over | while waiting | works |
-| The banner: Sign in again (an account expired), Try again (offline, can't sync), Cancel (signing in) | each account's state, named when there are two | works (new) |
+| Set it up for me (no client found) | Calendar's agent asked to make the client in the Browser; its steps shown (S) | new |
+| The steps (Browser ready … Save the client) | each marked done, going, your turn or failed, as the agent reports them (calendar_setup) (S) | new |
+| "Your turn in the Browser: log in to Google." and the other turns; "Using <account> in the Browser." | said while the agent waits for the user (S) | new |
+| Your Google addresses, Send (publishing refused) | sent to the agent as test users (Python; Mail's setup.spec.ts has the same screen in a browser) | new |
+| Client ready (the downloaded client picked up, from the Browser's downloads or ~/Downloads) | then Sign in with Google; the user's Downloads file left as it was (S) | new |
+| Cancel, Try again, Do it yourself, No Browser in this task | the agent stopped; started again; the progress put away (S; Cancel and Try again in Mail's setup.spec.ts) | new |
+| Use it (a client found in the downloads) | kept as the shared client, Google's sign-in opened with it, the calendar connected; the Browser's copy deleted (S) | new |
+| Connect <address> (an account Mail signed in without Calendar's access) | Google's consent page for it, asking for both apps' scopes; connected (S) | new |
+| Use another client (folded): the setup steps' links | the Google Cloud console's pages, in a new tab (G) | works (moved under the fold) |
+| The client's JSON (paste or drop a file), Sign in with this client | checked: a Web client is refused, said why; kept as the shared client (G) | works |
+| Sign in with Google (the client kept) | Google's consent page; the panel connects by itself (G) | works |
+| Open Google's sign-in page again, Start over | while waiting (G) | works |
+| The banner: Sign in again (an account expired), Try again (offline, can't sync), Cancel (signing in) | each account's state, named when there are two (G) | works (new) |
+| A notification "Calendar: sign in again" (a sign-in lapsed) | opens the settings; the banner has Sign in again | Python (the notification); its opening: not in a browser test |
 
 ## Minimized
 

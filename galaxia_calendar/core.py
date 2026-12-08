@@ -201,12 +201,13 @@ class Core:
         return next((c for c in ACCOUNT_COLORS if c not in used), ACCOUNT_COLORS[len(self.accts) % len(ACCOUNT_COLORS)])
 
     def _add_account(self, email: str, info: Optional[dict] = None) -> Account:
-        a = self.accts.get(email)
-        if a is None:
-            a = Account(email, {"label": "", "color": self._next_color(), "added": time.time(), **(info or {})})
-            self.accts[email] = a
-            self._save_accounts()
-        return a
+        with self._lock:                                     # (a sign-in's thread and the shared folder's look)
+            a = self.accts.get(email)
+            if a is None:
+                a = Account(email, {"label": "", "color": self._next_color(), "added": time.time(), **(info or {})})
+                self.accts[email] = a
+                self._save_accounts()
+            return a
 
     def accounts_shown(self) -> List[dict]:
         """The accounts as the panel shows them, in order."""
@@ -670,6 +671,8 @@ class Core:
                 _remove(os.path.join(self.folder, CREDENTIALS))
             if not self.accts:
                 _remove(os.path.join(self.folder, MOVED))
+                if self.shared is not None:                  # (the client too, once no app has an account)
+                    self.shared.forget_client()
             self.store.put("client", None)
         self.store.remove_account(a.email)
         pre = a.email + SEP
@@ -746,6 +749,13 @@ class Core:
         scopes offered ("Connect"); one gone signed out here."""
         if self.shared is None:
             return
+        with self._lock:
+            changed = self._take_shared()
+        if changed:
+            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+            self.tell_panels({"kind": "accounts"})
+
+    def _take_shared(self) -> bool:
         changed = False
         files = {f["address"].lower(): f for f in self.shared.accounts()}
         offers = []
@@ -781,9 +791,7 @@ class Core:
         if offers != self.offers:
             self.offers = offers
             changed = True
-        if changed:
-            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
-            self.tell_panels({"kind": "accounts"})
+        return changed
 
     def _shared_looping(self) -> None:
         while not self._stop.wait(SHARED_EVERY):

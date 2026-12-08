@@ -30,26 +30,51 @@ backend is the Python package `galaxia_calendar` (`python -m galaxia_calendar.ba
 
 ## Connecting to Google
 
-Calendar talks to Google with an OAuth client of your own, so your calendar goes only between your computer and
-Google. The panel walks you through it:
+Calendar signs in to Google with an OAuth client of your own, so your calendar goes only between your computer and
+Google. Calendar and Mail share the client and the sign-in: you set it up once, and an account you connect in one app
+connects in the other. What you do yourself is only what Google needs a person for: log in to Google, tick Google's
+"I agree" box, and click Allow.
 
-1. Make a project in the [Google Cloud console](https://console.cloud.google.com/projectcreate).
-2. Turn on the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com).
-3. Set up the [consent screen](https://console.cloud.google.com/auth/branding): External. Add yourself as a test user,
-   or publish it for your own use.
-4. [Create an OAuth client](https://console.cloud.google.com/auth/clients/create) of type "Desktop app" and download its
-   JSON.
-5. Paste the JSON into the panel (or drop the file) and click "Sign in with Google".
+The setup screen first uses what is there:
 
-To add another account, open the settings, then Accounts > Add account. Calendar uses the same client, and Google
-asks which account to use. Each account keeps its own sign-in and syncs on its own: one that expires or goes
-offline shows its state by its name, and "Sign in again" fixes it, while the others carry on. Removing an account
-deletes its sign-in and its copy of the calendar. Nothing changes in Google.
+- **A client both apps share already:** "Sign in with Google".
+- **A Google client file in your downloads** (Google names it `client_secret_….json`; any name works, as long as it
+  is a Desktop app client): "Use it" keeps it and opens Google's sign-in. Calendar looks in the Galaxia Browser's
+  downloads and in `~/Downloads`, reading only small `.json` files there. It deletes the Browser's copy once it is
+  kept, and never changes anything in your own Downloads.
+- **Otherwise, "Set it up for me":** Calendar's agent makes the client in the Galaxia Browser of its task. It creates
+  a new Google Cloud project, turns on the Gmail and Calendar APIs, sets up the consent screen and publishes it, then
+  creates a Desktop app client and downloads it. The screen shows each step, and says when it's your turn: log in to
+  Google, then tick "I agree". If Google won't publish the app, the screen asks for your addresses to add as test
+  users. Calendar takes the downloaded client by itself. The agent never types a password, never ticks Google's box,
+  and never reads the client's secret. Cancel stops it. If the task has no Browser, the screen asks you to add one.
+- **"Use another client"** (folded): the console's steps by hand, and a box to paste the client's JSON or drop its
+  file.
 
-Sign-in is Google's installed-app flow: PKCE and a redirect to a listener on `127.0.0.1` that the backend runs. The
-client (once) and each account's refresh token are kept in the app's data folder (`credentials.json`, readable by you
-only). Removing an account deletes its token; removing the last deletes the client too. Calendar asks only for the
-`calendar` scope.
+An account signed in from Mail shows up in Calendar by itself. One Mail signed in before Calendar asked for its
+access shows as "Connect <address>": one click, and Google adds Calendar's access. To add another account, open the
+settings, then Accounts > Add account; Google asks which account to use. Each account syncs on its own: one that
+expires or goes offline shows its state by its name, and "Sign in again" fixes it, while the others carry on.
+
+**How it signs in:** Google's installed-app flow, PKCE and a redirect to a listener on `127.0.0.1` that the backend
+runs.
+
+**Where it's kept:** the shared sign-in is in the Galaxia home, in `google/`, a folder readable by you only:
+
+- `client.json`: the client.
+- `apps.json`: each app's scopes.
+- `accounts/<address>.json`: one per account, with its refresh token, the scopes Google granted, and the apps using
+  it.
+
+Each sign-in asks for every app's scopes; Calendar's is `calendar`. Each app refreshes its own access tokens, in
+memory.
+
+**Removing an account** deletes its copy of the calendar; nothing changes in Google. Its Google sign-in is turned off
+(revoked) only when no other app uses it, and the client is deleted with the last account. Calendar never takes an
+account you removed back by itself. A sign-in that lapses is notified once.
+
+**Moving in:** a Calendar that kept its own sign-in (`credentials.json`) moves it into the shared folder on its first
+start, and keeps the old file as `credentials.moved.json`.
 
 The app keeps a local cache (`calendar.db`) and syncs about every 30 seconds while Galaxia runs, by Google's sync
 tokens. Google is behind one provider interface (`galaxia_calendar/providers.py`), so another service can be added.

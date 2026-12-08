@@ -6,10 +6,15 @@
 // the test home has no agent to answer them, and none is started.
 //
 // A second platform, at the port after, runs Calendar on Google -- a fake Google (tests/fake_google.py, at the port
-// after that), never Google's servers -- for the tests of signing in (e2e/google.spec.ts): the setup screen, accounts
-// added and signed in to again, the banners of an account expired or offline.
+// after that), never Google's servers -- for the tests of signing in (e2e/google.spec.ts, e2e/google-setup.spec.ts):
+// the setup screen, accounts added and signed in to again, the banners of an account expired or offline. Its home and
+// the folder it reads as the user's Downloads are made here, once, and named to the tests in CALENDAR_E2E_SETUP
+// (<it>/home, <it>/downloads): the tests put client files and the shared sign-in's files there.
 import { defineConfig, devices } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const PYTHON = process.env.GALAXIA_PYTHON || "python3";
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
@@ -19,6 +24,11 @@ process.env.GALAXIA_CALENDAR_PROVIDER = process.env.CALENDAR_E2E_PROVIDER || "sa
 process.env.GALAXIA_CALENDAR_AGENTS = "held";
 process.env.GALAXIA_CALENDAR_ASK_STALE = "20"; // an ask unanswered shows "No answer yet" after 20 s, not 5 minutes
 delete process.env.GALAXIA_CALENDAR_GOOGLE; // never a fake's left over
+if (!process.env.CALENDAR_E2E_SETUP) {        // (the runner's: its workers are given the same, in their environment)
+  process.env.CALENDAR_E2E_SETUP = mkdtempSync(join(tmpdir(), "calendar-e2e-"));
+  mkdirSync(join(process.env.CALENDAR_E2E_SETUP, "downloads"));
+}
+process.env.GALAXIA_GOOGLE_DOWNLOADS = join(process.env.CALENDAR_E2E_SETUP, "downloads");   // (never the user's own)
 execFileSync(PYTHON, ["-m", "galaxia.testing.e2e_path", "--link", "e2e/galaxia"]);
 
 const USE = {
@@ -59,7 +69,7 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
-      command: `${PYTHON} -m galaxia.testing.serve --app . --port ${GOOGLE_PORT}`,
+      command: `${PYTHON} -m galaxia.testing.serve --app . --port ${GOOGLE_PORT} --home ${join(process.env.CALENDAR_E2E_SETUP, "home")}`,
       url: `http://127.0.0.1:${GOOGLE_PORT}/api/home`,
       reuseExistingServer: !!process.env.GALAXIA_E2E_REUSE,
       timeout: 120_000,

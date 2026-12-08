@@ -4,6 +4,8 @@
 // from the settings; an account expired, signed in to again from the banner and from the settings; one offline,
 // tried again; a sign-in given up; the accounts removed, back to the setup screen.
 import type { FrameLocator, Page } from "@playwright/test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
 import { alone, kitLoaded, openApp } from "./galaxia/app-panels";
@@ -13,6 +15,7 @@ const SITE = `http://127.0.0.1:${PORT + 1}`;
 const FAKE = `http://127.0.0.1:${PORT + 2}`;
 const ME = "dana.reyes@example.com";
 const OTHER = "dana@home.example";
+const SHARED = join(process.env.CALENDAR_E2E_SETUP as string, "home", "google");   // (the sign-in shared with Mail)
 
 test.use({ baseURL: SITE });
 
@@ -65,12 +68,15 @@ test.afterEach(async ({ page }) => {
 test("the setup screen, two accounts signed in, one expired and offline, signed in again, both removed", async ({ page }) => {
   const { panel, instance } = await opened(page);
   for (const a of (await api(panel, instance, "state")).accounts) await api(panel, instance, "remove_account", { email: a.email });
+  for (const f of ["client.json", "accounts"]) rmSync(join(SHARED, f), { recursive: true, force: true });   // (no client kept)
   await page.reload();
   const again = await openApp(page, "Calendar", "calendar");
   const p = again.panel;
   const setup = p.locator("#setup");
   await expect(setup.getByRole("heading", { name: "Connect your Google Calendar" })).toBeVisible();
-  // the steps' links: Google Cloud console pages, opened in a tab of their own
+  // under "Use another client" (google-setup.spec.ts has the rest of the screen): the steps' links, Google Cloud
+  // console pages opened in a tab of their own
+  await setup.locator("details.gs-other summary").click();
   for (const [name, href] of [["Make a Google Cloud project", "projectcreate"], ["Turn on the Google Calendar API", "calendar-json.googleapis.com"],
     ["Set up the consent screen", "auth/branding"], ["Create an OAuth client", "auth/clients/create"]]) {
     const link = setup.getByRole("link", { name });
@@ -79,13 +85,13 @@ test("the setup screen, two accounts signed in, one expired and offline, signed 
   }
   // a client that isn't one: said why
   await pasted(setup.getByLabel("Your OAuth client's JSON"), '{"web": {"client_id": "x"}}');
-  await setup.getByRole("button", { name: "Sign in with Google" }).click();
+  await setup.getByRole("button", { name: "Sign in with this client" }).click();
   await expect(setup.locator(".err")).toContainText("Web application client");
   // the consent page waiting: the screen says so, with the link again and Start over
   await fake(page, "hold?on=1");
   const client = await (await page.request.get(`${FAKE}/_fake/client`)).text();
   await pasted(setup.getByLabel("Your OAuth client's JSON"), client);
-  expect(await consented(page, () => setup.getByRole("button", { name: "Sign in with Google" }).click())).toContain("Choose an account");
+  expect(await consented(page, () => setup.getByRole("button", { name: "Sign in with this client" }).click())).toContain("Choose an account");
   await expect(setup.getByRole("heading", { name: "Finish signing in in your browser" })).toBeVisible();
   await expect(setup.getByRole("link", { name: "Open Google's sign-in page again" })).toHaveAttribute("href", new RegExp(`^${FAKE}/o/oauth2/auth\\?`));
   await setup.getByRole("button", { name: "Start over" }).click();
@@ -94,7 +100,7 @@ test("the setup screen, two accounts signed in, one expired and offline, signed 
   // signed in: the client kept, so it needn't be pasted again
   await fake(page, "hold?on=0");
   await fake(page, `as?email=${ME}`);
-  await expect(setup).toContainText("Your client is kept from before");
+  await expect(setup).toContainText("Client cid.apps.exa");                 // (kept, shared with Mail)
   await consented(page, () => setup.getByRole("button", { name: "Sign in with Google" }).click());
   await expect(p.locator("#view .ev", { hasText: "Planning" })).toBeVisible();
   await expect(p.locator("#side .acct")).toHaveCount(1);

@@ -5,6 +5,8 @@ import { expect, test } from "./galaxia/test";
 import { alone, kitLoaded, openApp, pickTheme } from "./galaxia/app-panels";
 import { GATHERER } from "./galaxia/home";
 import type { Page } from "@playwright/test";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const pane = (page: Page) => page.locator("#top-row > .app-pane[data-app=calendar]");
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
@@ -36,6 +38,56 @@ test.describe("on Google, before signing in", () => {
       await page.waitForTimeout(300);
       await pane(page).screenshot({ path: `${DIR}/calendar-setup-${theme}.png` });
     });
+});
+
+// the setup screen's states (shared with Mail: panel/google-setup.js), wide light and narrow dark
+const SETUP_DIR = process.env.CALENDAR_E2E_SETUP as string;
+const SHARED = join(SETUP_DIR, "home", "google");
+const DOWNLOADS = join(SETUP_DIR, "downloads");
+const ID = "123-abc.apps.googleusercontent.com";
+const CLIENT = { installed: { client_id: ID, client_secret: "shot-secret", auth_uri: "https://accounts.google.com/o/oauth2/auth",
+  token_uri: "http://127.0.0.1:9/token", redirect_uris: ["http://localhost"] } };
+const STATES: [string, () => void, boolean][] = [
+  ["found", () => writeFileSync(join(DOWNLOADS, "galaxia-google-client.json"), JSON.stringify(CLIENT)), false],
+  ["kept", () => {
+    mkdirSync(join(SHARED, "accounts"), { recursive: true });
+    writeFileSync(join(SHARED, "client.json"), JSON.stringify(CLIENT), { mode: 0o600 });
+    writeFileSync(join(SHARED, "accounts", "dana@example.com.json"), JSON.stringify({ address: "dana@example.com", refresh_token: "rt",
+      client_id: ID, scopes: ["https://www.googleapis.com/auth/gmail.modify"], apps: ["mail"], left: [], updated: 1 }), { mode: 0o600 });
+  }, false],
+  ["auto", () => {}, true],
+];
+test.describe("on Google, the setup screen's states", () => {
+  test.use({ baseURL: `http://127.0.0.1:${PORT + 1}` });
+  for (const [name, before, auto] of STATES)
+    for (const [theme, w, h] of [["light", 1200, 800], ["dark", 800, 800]] as const)
+      test(`calendar google setup ${name} ${theme}`, async ({ page }) => {
+        let { panel, instance } = await shown(page, theme, w, h);
+        const q = new URLSearchParams({ gatherer: GATHERER, instance }).toString();
+        const post = (path: string, body: object = {}) => panel.locator("body").evaluate(async (_, [p, qs, b]) =>
+          (await fetch(`/api/${p}?${qs}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) })).json(), [path, q, body] as const);
+        const st = await panel.locator("body").evaluate(async (_, qs) => (await fetch(`/api/state?${qs}`)).json(), q);
+        for (const a of st.accounts) await post("remove_account", { email: a.email });
+        await post("google/auto/cancel");
+        await post("google/auto/dismiss");
+        for (const f of ["client.json", "accounts"]) rmSync(join(SHARED, f), { recursive: true, force: true });
+        mkdirSync(DOWNLOADS, { recursive: true });
+        for (const f of readdirSync(DOWNLOADS)) rmSync(join(DOWNLOADS, f), { force: true });
+        before();
+        await page.reload();
+        ({ panel, instance } = await openApp(page, "Calendar", "calendar"));
+        await kitLoaded(panel);
+        await expect(panel.getByRole("heading", { name: "Connect your Google Calendar" })).toBeVisible();
+        if (auto) {
+          await panel.getByRole("button", { name: "Set it up for me" }).click();
+          const request = await panel.locator("body").evaluate(async (_, qs) => (await (await fetch(`/api/state?${qs}`)).json()).setup.google.auto.request, q);
+          for (const args of [{ step: "browser", state: "done" }, { step: "login", state: "your_turn" }])
+            await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "setup", args: { request, ...args } } });
+          await expect(panel.locator(".gs-turn")).toBeVisible();
+        }
+        await page.waitForTimeout(400);
+        await pane(page).screenshot({ path: `${DIR}/calendar-gsetup-${name}-${theme}${w < 1000 ? "-narrow" : ""}.png` });
+      });
 });
 
 for (const theme of ["light", "dark"])

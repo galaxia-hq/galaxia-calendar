@@ -508,7 +508,6 @@ STEPS = (("browser", "Browser ready"), ("login", "Log in to Google"), ("project"
 STEP_IDS = tuple(s for s, _ in STEPS)
 STATES = ("now", "done", "your_turn", "failed")
 RECIPE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "google_setup.md")
-WATCH_SLACK = 5.0          # seconds before the ask started that a downloaded client still counts as its
 
 
 class AutoSetup:
@@ -523,6 +522,7 @@ class AutoSetup:
         self._ask, self._stop, self._changed = ask, stop, changed
         self.lock = threading.RLock()
         self.state: Optional[dict] = None
+        self._before: Dict[str, float] = {}       # the client files in the downloads as it started: not its download
 
     def public(self) -> Optional[dict]:
         """What the panel shows (never a secret)."""
@@ -544,6 +544,7 @@ class AutoSetup:
             if self.state and self.state["running"]:
                 return self.public()
             request = "s" + secrets.token_hex(3)
+            self._before = {f["path"]: f["at"] for f in self.shared.found_clients()}
             self.state = {"request": request, "running": True, "started": time.time(), "result": "",
                           "steps": [{"id": s, "label": t, "state": "now" if s == "browser" else "todo", "note": ""}
                                     for s, t in STEPS],
@@ -640,17 +641,18 @@ class AutoSetup:
         self._changed()
 
     def poll(self) -> bool:
-        """While it runs: a client file downloaded since it started taken as the shared client -> whether it was."""
+        """While it runs: a client file downloaded since it started (one that wasn't there then, or was written
+        again -- compared file by file, not by the clock) taken as the shared client -> whether it was."""
         with self.lock:
             st = self.state
             if not st or not st["running"]:
                 return False
-            since = st["started"] - WATCH_SLACK
-        got = self.shared.found_clients(since)
+            before = dict(self._before)
+        got = [f for f in self.shared.found_clients() if before.get(f["path"]) != f["at"]]
         if not got:
             return False
         try:
-            self.shared.take_found(got[0]["name"], got[0]["where"], since)
+            self.shared.take_found(got[0]["name"], got[0]["where"])
         except (ClientError, OSError):
             return False
         with self.lock:
