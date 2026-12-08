@@ -65,7 +65,7 @@ export function drawSide() {
 function drawSideIn(box) {
   const create = el("button", { type: "button", class: "create", onclick: () => A.openEditor({ fresh: { day: S.date } }), title: "Create (c)" },
     el("span", { class: "create-plus" }, icon("plus")), "Create");
-  const parts = [create, miniMonth()];
+  const parts = [create, miniMonth(), ...(A.peopleSide ? A.peopleSide() : [])];
   if (S.invitations.length) {
     parts.push(el("section", { class: "side-sec" }, el("h3", {}, "Invitations", el("span", { class: "count" }, String(S.invitations.length))),
       ...S.invitations.slice(0, 5).map((o) => el("div", { class: "invite" },
@@ -109,8 +109,10 @@ function accountGroups() {
       a.label ? el("span", { class: "acct-label" }, a.label) : null,
       el("span", { class: a.label ? "acct-mail" : "acct-label" }, a.pending ? "Connecting a new account…" : a.email)),
     trouble ? el("span", { class: `acct-state ${a.status}`, title: a.error || "" }, STATE_WORDS[a.status] || a.status) : null);
+    const own = cals.filter((c) => c.own || c.primary), others = cals.filter((c) => !(c.own || c.primary));
     const list = el("div", { class: "acct-cals", id, hidden: folded },
-      ...(cals.length ? cals.map(calRow) : [el("div", { class: "p-sub acct-none" }, a.status === "connected" ? "No calendars" : "Not synced yet")]));
+      ...(cals.length ? [...own.map(calRow), ...(others.length ? [el("div", { class: "cal-sub" }, "Other calendars"), ...others.map(calRow)] : [])]
+        : [el("div", { class: "p-sub acct-none" }, a.status === "connected" ? "No calendars" : "Not synced yet")]));
     return el("div", { class: "acct", "data-account": a.email }, head, list);
   });
 }
@@ -121,7 +123,10 @@ function calRow(c) {
   return el("label", { class: "calrow", style: `--c:${c.color}` },
     el("input", { type: "checkbox", checked: c.shown, "data-k": `cal:${c.id}`, onchange: (e) => setShown(c, e.target.checked) }),
     el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")),
-    el("span", { class: "cal-name" }, c.name), !c.writable ? el("span", { class: "cal-ro", title: "Read only", "aria-label": "Read only" }, icon("lock")) : null);
+    el("span", { class: "cal-name" }, c.name),
+    c.busy_only ? el("span", { class: "cal-ro", title: "Only free/busy is shared", "aria-label": "Free/busy only" }, icon("busy"))
+      : !c.writable ? el("span", { class: "cal-ro", title: "Read only", "aria-label": "Read only" }, icon("lock")) : null,
+    c.removable && A.calMenu ? A.calMenu(c) : null);
 }
 
 async function setShown(c, on) {

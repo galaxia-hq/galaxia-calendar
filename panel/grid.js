@@ -61,6 +61,7 @@ export function drawn() {
     out.push(p ? { ...o, ...p } : o);
   }
   for (const [id, p] of S.pending) if (p.made && !S.events.some((o) => o.id === id)) out.push(p.made);
+  for (const x of A.overlay ? A.overlay() : []) out.push(x);     // others' events and busy times (people.js)
   for (const g of ghosts()) out.push(g);
   return out;
 }
@@ -111,6 +112,7 @@ A.renderView = render;
 
 function evClasses(o) {
   const c = ["ev"];
+  if (o.other) c.push(o.other.kind === "busy" ? "ev-busy" : "ev-other");
   if (o.ghost) c.push("ghost");
   if (o.quick) c.push("ghost", "quick");
   if (o.rsvp === "needsAction") c.push("ev-invite");
@@ -127,7 +129,8 @@ function evClasses(o) {
 
 function label(o) {
   const t = o.title || "(No title)";
-  const also = (o.accounts || []).length > 1 ? `, in ${o.accounts.map(accountName).join(" and ")}` : "";
+  const also = (o.accounts || []).length > 1 ? `, in ${o.accounts.map(accountName).join(" and ")}`
+    : o.other ? `, ${o.other.name || o.other.email}${o.other.kind === "busy" ? ", free/busy only" : "'s calendar"}` : "";
   if (o.all_day) return `${t}, all day${also}`;
   return `${t}, ${spanLabel(minutesOf(o.start, S.tz), minutesOf(o.end, S.tz) || DAY_MIN)}${o.location ? `, ${o.location}` : ""}${also}`;
 }
@@ -288,6 +291,7 @@ function openOf(node) {
   const o = find(node.dataset.id);
   if (!o) return;
   S.sel = o.id;
+  if (o.other) return A.openOther(o, node);
   if (o.ghost) return A.openProposal(o.ghost, node);
   if (o.quick) return A.quickBubble(node);
   A.openPop(o, node);

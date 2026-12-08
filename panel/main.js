@@ -8,6 +8,7 @@ import { eff, render, span, step, tickNow } from "./grid.js";
 import "./pop.js";
 import "./editor.js";
 import "./ai.js";
+import "./people.js";
 import { drawBar, drawSide, openPalette, openSettings, openViewMenu, toggleSide } from "./side.js";
 
 const galaxia = await Galaxia.connect();
@@ -91,6 +92,7 @@ export async function load() {
   }
   render();
   A.refreshPop();
+  A.loadOverlay();                                   // (others' calendars for the range: after the grid, never before)
   if (S.mode === "compact") loadUpcoming();
 }
 
@@ -331,6 +333,7 @@ galaxia.ui.onMessage((m) => {
     if (String(m.key).startsWith("brief:")) { loadState().then(() => A.loadBrief()); }
     else { loadState(); load(); }
   } else if (m.kind === "agents") S.attached = m.attached;
+  else if (m.kind === "others") A.loadOverlay();      // (busy times of others fetched again)
   else if (m.kind === "failed") { toast(`Couldn't ${m.what}: ${m.message}`); load(); }
 });
 
