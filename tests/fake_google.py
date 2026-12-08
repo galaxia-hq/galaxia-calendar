@@ -58,6 +58,8 @@ class FakeGoogle:
         self.rt_owner = {"rt-good": ME}
         self.codes = {}                      # code -> code_challenge
         self.code_owner = {}                 # code -> the account that consented
+        self.code_scopes = {}                # code -> the scopes its consent page asked for (granted, as Google does)
+        self.revoked = []                    # refresh tokens revoked (POST /revoke), in order
         self.calls = []
         self.offline = False
         self.server = None
@@ -130,6 +132,7 @@ class FakeGoogle:
             code = "code-" + secrets.token_hex(4)
             self.codes[code] = one("code_challenge")
             self.code_owner[code] = who
+            self.code_scopes[code] = one("scope")
             sep = "&" if "?" in one("redirect_uri") else "?"
             return reply(302, where=f"{one('redirect_uri')}{sep}code={code}&state={one('state')}"
                                     f"&scope=https://www.googleapis.com/auth/calendar")
@@ -248,6 +251,12 @@ class FakeGoogle:
     def handle(self, method, path, q, raw, headers):
         if path == "/token":
             return self._token(parse_qs(raw.decode()))
+        if path == "/revoke":
+            tok = (parse_qs(raw.decode()).get("token") or [""])[0]
+            with self.lock:
+                self.revoked.append(tok)
+                self.refresh_tokens.discard(tok)
+            return 200, {}
         with self.lock:
             self.calls.append((method, path))
         auth = headers.get("Authorization", "")
@@ -269,11 +278,12 @@ class FakeGoogle:
                 return 400, {"error": "invalid_grant"}
             del self.codes[code]
             who = self.code_owner.pop(code, ME)
+            scope = self.code_scopes.pop(code, "") or "https://www.googleapis.com/auth/calendar"
             rt = "rt-good" if who == ME else f"rt-{who}"
             self.refresh_tokens.add(rt)
             self.rt_owner[rt] = who
             return 200, {"access_token": self.issue(who), "refresh_token": rt, "expires_in": 3599,
-                         "scope": "https://www.googleapis.com/auth/calendar", "token_type": "Bearer"}
+                         "scope": scope, "token_type": "Bearer"}
         if grant == "refresh_token":
             rt = (form.get("refresh_token") or [""])[0]
             if rt not in self.refresh_tokens:
@@ -289,6 +299,7 @@ class FakeGoogle:
         code = "code-" + secrets.token_hex(4)
         self.codes[code] = q.get("code_challenge", [""])[0]
         self.code_owner[code] = email
+        self.code_scopes[code] = q.get("scope", [""])[0]
         return {"code": code, "state": q["state"][0], "redirect_uri": q["redirect_uri"][0],
                 "code_challenge": q.get("code_challenge", [""])[0], "access_type": q.get("access_type", [""])[0],
                 "prompt": q.get("prompt", [""])[0], "login_hint": q.get("login_hint", [""])[0]}

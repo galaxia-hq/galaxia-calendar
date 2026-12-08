@@ -50,9 +50,9 @@ class ManifestTest(unittest.TestCase):
     def test_it_loads_with_its_tools_messages_and_capabilities(self):
         m = load(FOLDER)
         self.assertEqual((m.name, m.label, m.access), ("calendar", "Calendar", "task"))
-        self.assertEqual([t.name for t in m.tools], ["list", "event", "free", "propose", "note"])
+        self.assertEqual([t.name for t in m.tools], ["list", "event", "free", "propose", "note", "setup"])
         self.assertTrue(m.capabilities.message_agents and m.capabilities.notify and m.capabilities.context)
-        self.assertEqual({x.kind for x in m.messages}, {"quick_add", "find_time", "brief", "prep"})
+        self.assertEqual({x.kind for x in m.messages}, {"quick_add", "find_time", "brief", "prep", "setup"})
         self.assertEqual([lk.form for lk in m.links], ["event/<id>", "day/<day>", "week/<day>"])
 
 
@@ -614,8 +614,9 @@ class MultiAccountTest(unittest.TestCase):
         return ms(a - timedelta(days=1)), ms(a + timedelta(days=days))
 
     @staticmethod
-    def creds(data):
-        with open(os.path.join(data, "credentials.json")) as f:
+    def shared(home, name):
+        """A file of the sign-in Calendar shares with the other apps (<home>/google/: google_home.py)."""
+        with open(os.path.join(home, "google", name)) as f:
             return json.load(f)
 
     def events(self):
@@ -626,9 +627,10 @@ class MultiAccountTest(unittest.TestCase):
         self.assertEqual([(c["account"], c["name"]) for c in st["calendars"]],
                          [(ME, "Dana Reyes"), (ME, "Team"), (OTHER, "Dana at home")])
         self.assertEqual([c["id"] for c in st["calendars"]], [K_ME, K_TEAM, K_OTHER])
-        creds = self.creds(self.h.data)
-        self.assertEqual(sorted(creds["accounts"]), sorted([ME, OTHER]))     # one client, a token each
-        self.assertIn("client_id", creds["client"]["installed"])
+        home = self.h.fake.home                                           # one client, a token each
+        self.assertEqual(sorted(os.listdir(os.path.join(home, "google", "accounts"))), sorted([f"{ME}.json", f"{OTHER}.json"]))
+        self.assertIn("client_id", self.shared(home, "client.json")["installed"])
+        self.assertEqual(self.shared(home, f"accounts/{OTHER}.json")["apps"], ["calendar"])
         evs = self.events()
         titles = [o["title"] for o in evs]
         self.assertIn("Yoga", titles)
@@ -796,9 +798,11 @@ class MultiAccountTest(unittest.TestCase):
         titles = [o["title"] for o in self.events()]
         self.assertNotIn("Yoga", titles)
         self.assertIn("Team dinner", titles)                                  # (the work account's copy)
-        self.assertEqual(list(self.creds(self.h.data)["accounts"]), [ME])
+        home = self.h.fake.home
+        self.assertEqual(os.listdir(os.path.join(home, "google", "accounts")), [f"{ME}.json"])
+        self.assertEqual(self.g.revoked, [f"rt-{OTHER}"])                    # (no other app used it: revoked)
         self.h.post("remove_account", {"email": ME})
-        self.assertFalse(os.path.exists(os.path.join(self.h.data, "credentials.json")))   # the last: the client too
+        self.assertEqual(os.listdir(os.path.join(home, "google", "accounts")), [])
         self.assertEqual(self.h.get("state")["setup"]["status"], "off")
 
 
@@ -852,9 +856,12 @@ class CarriedOverTest(unittest.TestCase):
         a = ms(datetime(today.year, today.month, today.day, tzinfo=NY))
         evs = fake.json(inst, "GET", "events", query={"start": str(a), "end": str(a + 86400000)})[1]["events"]
         self.assertEqual([(o["title"], o["cal"], o["account"]) for o in evs], [("Kept from before", K_ME, ME)])
-        creds = MultiAccountTest.creds(data)
-        self.assertEqual((list(creds["accounts"]), creds["accounts"][ME]["refresh_token"]), ([ME], "rt-good"))
-        self.assertEqual(oct(os.stat(os.path.join(data, "credentials.json")).st_mode & 0o777), "0o600")
+        acct = MultiAccountTest.shared(fake.home, f"accounts/{ME}.json")      # (moved into the shared folder)
+        self.assertEqual((acct["refresh_token"], acct["apps"]), ("rt-good", ["calendar"]))
+        self.assertEqual(oct(os.stat(os.path.join(fake.home, "google", "accounts", f"{ME}.json")).st_mode & 0o777),
+                         "0o600")
+        self.assertFalse(os.path.exists(os.path.join(data, "credentials.json")))
+        self.assertEqual(oct(os.stat(os.path.join(data, "credentials.moved.json")).st_mode & 0o777), "0o600")
         g.offline = False
         self.assertTrue(until(lambda: made[0].sync()))
         self.assertEqual(made[0].accts[ME].status, "connected")

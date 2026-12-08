@@ -33,6 +33,10 @@ NotFound 404):
     POST account {email, label?, color?}   an account's name and colour -> {account}
     POST remove_account {email}     an account removed: its sign-in and cache deleted -> {setup}
     POST disconnect                 every account removed
+    POST google/use_found {name, where}   a client file found in the downloads kept as the shared client, then
+                                    signed in with -> {url}
+    POST google/auto                "Set it up for me": its own agent makes the client in the Browser -> {setup}
+    POST google/auto/cancel, google/auto/dismiss, google/auto/answer {addresses}   ... stopped, put away, answered
     POST notified {where}           a notification of it opened
     POST sync                       synced now"""
 
@@ -155,6 +159,10 @@ def setup(galaxia, make_provider=None) -> Calendar:
     def note_tool(here, args, caller):
         return answer(lambda: app.note_tool(here, args, caller))
 
+    @galaxia.tools.handle("setup")
+    def setup_tool(here, args, caller):
+        return answer(lambda: app.setup_tool(args))
+
     # -- its panel's requests (module doc)
 
     @galaxia.requests.get("state")
@@ -276,6 +284,29 @@ def setup(galaxia, make_provider=None) -> Calendar:
     @galaxia.requests.post("disconnect")
     def disconnect(here, ask):
         return {"setup": app.disconnect()}
+
+    @galaxia.requests.post("google/use_found")
+    def use_found(here, ask):
+        ask = _object(ask)
+        return app.use_found(str(ask.get("name") or ""), str(ask.get("where") or ""))
+
+    @galaxia.requests.post("google/auto")
+    def auto_start(here, ask):
+        return {"setup": app.auto_start(here)}
+
+    @galaxia.requests.post("google/auto/cancel")
+    def auto_cancel(here, ask):
+        app.need_auto().cancel()
+        return {"setup": app.setup()}
+
+    @galaxia.requests.post("google/auto/answer")
+    def auto_answer(here, ask):
+        return {"setup": app.auto_answer(_object(ask).get("addresses"))}
+
+    @galaxia.requests.post("google/auto/dismiss")
+    def auto_dismiss(here, ask):
+        app.need_auto().dismiss()
+        return {"setup": app.setup()}
 
     @galaxia.requests.post("notified")
     def notified(here, ask):

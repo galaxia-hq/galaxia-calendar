@@ -16,3 +16,6 @@ dependencies = ["google-auth>=2.30", "google-auth-oauthlib>=1.2"]
 
 [tool.setuptools]
 packages = ["galaxia_calendar"]
+
+[tool.setuptools.package-data]
+galaxia_calendar = ["google_setup.md"]  # the recipe "Set it up for me" sends Calendar's agent (google_home.py)

@@ -6,7 +6,12 @@ makes, each through the account its calendar belongs to. The agents' side (asks 
 telling) is in assist.py; the routes and tools are registered in backend.py.
 
 A calendar is keyed "<account>|<calendar id>" (ckey): two accounts may hold a calendar of the same id. The one
-account kept before there could be several becomes the first account on the first start (Core._migrate)."""
+account kept before there could be several becomes the first account on the first start (Core._migrate).
+
+The OAuth client and each account's refresh token are shared with the other apps that use Google (Mail), in the
+Galaxia home (google_home.py: <home>/google/): one consent connects an account in each, an account another app signs
+in is taken up here (Core.take_shared), and Calendar's access tokens are its own, in memory. What Calendar kept
+itself before (credentials.json) moves in on the first start (Core._take_legacy)."""
 
 import json
 import os
@@ -20,13 +25,19 @@ from typing import Callable, Dict, List, Optional, Tuple
 from galaxia_app import GalaxiaError, Here, Invalid, NotFound, Refused
 
 from galaxia_calendar import providers, recur
+from galaxia_calendar.google_home import AutoSetup, Shared, client_id, shown_id
+from galaxia_calendar.google_home import ClientError as SharedClientError
 from galaxia_calendar.oauth import ClientError, SignIn, check_client
 from galaxia_calendar.providers import AuthError, OfflineError, Provider, ProviderError, SyncReset
 from galaxia_calendar.store import FAR_END, Store
 from galaxia_calendar.times import (UTC, at_midnight, from_ms, is_all_day, moment, ms, parse_given, said_span,
                                     zone)
 
-CREDENTIALS = "credentials.json"
+CREDENTIALS = "credentials.json"   # what Calendar kept itself before the shared sign-in (google_home.py): moved
+MOVED = "credentials.moved.json"   # into <home>/google on the first start, kept here under this name
+SHARED_EVERY = 2.0         # seconds between looks at the shared folder (another app's sign-in)
+FOUND_EVERY = 5.0          # ... and, with no client yet, at the downloads (a client file)
+APP_NAMES = {"mail": "Mail", "calendar": "Calendar"}
 SYNC_EVERY = 30.0          # seconds between syncs while the platform runs
 HISTORY_DAYS = 365         # how far back a calendar is fetched the first time
 UNDO_WAIT = 6.0            # seconds a deletion waits, so Undo can take it back
@@ -77,6 +88,8 @@ class Account:
         self.status = "off"
         self.error = ""
         self.sync_lock = threading.Lock()
+        self.rt = ""                         # (Google) the shared refresh token and client its provider was opened
+        self.cid = ""                        # with: either changed (another app signed in again), connected again
 
     @property
     def last_sync(self) -> float:
@@ -112,6 +125,16 @@ class Core:
         if self.kind == "sample":
             self._seed_sample()
         self._synced_once: set = set(self.store.get("synced_cals") or [])
+        self.shared: Optional[Shared] = None             # (Google) the sign-in shared with the other apps
+        self.auto: Optional[AutoSetup] = None            # ... "Set it up for me"
+        self.offers: List[str] = []                      # ... accounts another app signed in, lacking Calendar's
+        self._shared_sig: tuple = ()
+        self._legacy_at = 0.0
+        self._found: Optional[dict] = None
+        self._found_at = 0.0
+        self._setup_here: Optional[Here] = None
+        if self.kind == "google":
+            self._open_shared()
 
     # -- the accounts
 
@@ -193,7 +216,8 @@ class Core:
             out.append({"email": a.email, "name": a.info.get("name") or "", "label": a.info.get("label") or "",
                         "said": a.said(), "color": a.info.get("color") or ACCOUNT_COLORS[0], "status": a.status,
                         "error": a.error, "last_sync": a.last_sync, "primary": self.primary(a.email),
-                        "default": a.email == default, "pending": a.email.startswith(PENDING)})
+                        "default": a.email == default, "pending": a.email.startswith(PENDING),
+                        "others": self.others_of(a.email)})
         return out
 
     def set_account(self, email: str, label=None, color=None) -> dict:
@@ -260,6 +284,9 @@ class Core:
     def start(self) -> None:
         for a in list(self.accts.values()):
             self.connect(a)
+        if self.shared is not None:
+            self.take_shared()
+            threading.Thread(target=self._shared_looping, name="calendar-shared", daemon=True).start()
         self._loop = threading.Thread(target=self._looping, name="calendar-sync", daemon=True)
         self._loop.start()
 
@@ -376,12 +403,12 @@ class Core:
     # -- the connection: one client, a token per account
 
     def setup(self) -> dict:
-        creds = self._read_creds()
+        client = self.shared.client() if self.shared is not None else None
         return {"status": self.status, "error": self.error, "provider": self.kind,
                 "account": next(iter(self.accts), ""), "name": self.account.get("name", ""),
                 "accounts": len(self.accts), "last_sync": self.last_sync, "signing": self.signing,
-                "signin_error": self.signin_error,
-                "has_client": bool(creds.get("client") or self.store.get("client"))}
+                "signin_error": self.signin_error, "has_client": client is not None, "client": shown_id(client),
+                "google": self._google_state(client)}
 
     def _read_creds(self) -> dict:
         try:
@@ -400,7 +427,17 @@ class Core:
             os.chmod(path, 0o600)
 
     def _token(self, email: str) -> Optional[dict]:
-        """An account's kept sign-in, as the provider takes it: {client, token, refresh_token, expiry, scopes}."""
+        """An account's sign-in, as the provider takes it: {client, token, refresh_token, expiry, scopes} -- the shared
+        one (Calendar's own access token: none yet, refreshed on its first call), else (an account signed in while
+        its address wasn't known) what Calendar keeps itself."""
+        from galaxia_calendar.google import SCOPES
+        if self.shared is not None and not email.startswith(PENDING):
+            f = self.shared.account(email)
+            client = self.shared.client_of(f) if f else None
+            if f and client and self.shared.covers(f):
+                return {"client": client, "token": None, "refresh_token": f["refresh_token"], "expiry": None,
+                        "scopes": list(SCOPES)}
+            return None
         creds = self._read_creds()
         tok = (creds.get("accounts") or {}).get(email)
         if not tok or not creds.get("client"):
@@ -408,19 +445,39 @@ class Core:
         return {"client": creds["client"], **tok}
 
     def _keep_token(self, email: str, creds_obj) -> None:
-        with self._lock:
-            c = self._read_creds()
-            tok = (c.get("accounts") or {}).get(email)
-            if tok is not None:
-                tok.update({"token": creds_obj.token,
-                            "expiry": creds_obj.expiry.isoformat() + "Z" if creds_obj.expiry else None})
-                self._write_creds(c)
+        """An access token refreshed: kept in memory only; a new refresh token Google gave is shared."""
+        a = self.accts.get(email)
+        rt = getattr(creds_obj, "refresh_token", None) or ""
+        if a is not None and rt and rt != a.rt and self.shared is not None and not email.startswith(PENDING):
+            a.rt = rt
+            self.shared.token_changed(email, rt)
 
     def _set_status(self, a: Account, status: str, error: str = "") -> None:
         changed = (status, error) != (a.status, a.error)
+        was = a.status
         a.status, a.error = status, error
         if changed:
             self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+        if self.kind == "google" and status != was:
+            if status == "expired" and was in ("connected", "connecting", "offline"):
+                self._lapsed(a)
+            elif status == "connected":
+                for here in self.instances():
+                    try:
+                        here.notices.clear(f"signin:{a.email}")
+                    except GalaxiaError:
+                        pass
+
+    def _lapsed(self, a: Account) -> None:
+        """An account's sign-in lapsed (revoked, or expired): the user told once; the notification opens the panel,
+        whose banner has its "Sign in again"."""
+        for here in self.instances():
+            try:
+                here.notices.send("Calendar: sign in again", f"The Google sign-in for {a.said()} expired or was "
+                                  "turned off. Sign in again to keep its calendars in sync.", f"signin:{a.email}",
+                                  ["ag", "system"], {"signin": a.email})
+            except GalaxiaError:
+                pass
 
     def _provider(self, email: str, saved: Optional[dict], keep: bool = True) -> Provider:
         if self._make is not None:
@@ -437,8 +494,13 @@ class Core:
         if self.kind == "google":
             saved = self._token(a.email)
             if not saved or not saved.get("refresh_token"):
+                if a.pv is not None:
+                    a.pv.close()
+                    a.pv = None
+                a.rt = a.cid = ""
                 self._set_status(a, "expired", "Sign in to this account again")
                 return
+            a.rt, a.cid = saved["refresh_token"], client_id(saved.get("client"))
         try:
             pv = self._provider(a.email, saved)
         except Exception as exc:  # noqa: BLE001 - shown
@@ -482,9 +544,17 @@ class Core:
         with self._lock:
             c = self._read_creds()
             accts = c.get("accounts") or {}
-            if a.email in accts:
-                accts[email] = accts.pop(a.email)
-                self._write_creds(c)
+            if a.email in accts:                              # (into the shared folder, under its address)
+                tok = accts.pop(a.email)
+                if self.shared is not None and c.get("client") and tok.get("refresh_token"):
+                    self.shared.save(email, tok["refresh_token"], tok.get("scopes") or [], c["client"])
+                if accts:
+                    self._write_creds(c)
+                else:
+                    try:
+                        os.remove(os.path.join(self.folder, CREDENTIALS))
+                    except OSError:
+                        pass
             if email in self.accts and self.accts[email] is not a:        # (signed in already: the new token wins)
                 other = self.accts[email]
                 if other.pv:
@@ -496,30 +566,34 @@ class Core:
         return a
 
     def sign_in(self, client, hint: str = "") -> dict:
-        """An account added (or signed in again: `hint`, its address): the user's OAuth client JSON (none: the one
-        kept), checked and kept -> {url}: the consent page to open; the sign-in finishes when Google sends the browser
-        back to the backend's listener. The sample provider: its next made-up account added -> {added}."""
+        """An account added (or signed in again, or connected to Calendar: `hint`, its address) with the shared OAuth
+        client -- or one pasted, checked and kept as the shared client -> {url}: the consent page to open; the
+        sign-in finishes when Google sends the browser back to the backend's listener. It asks for every app's
+        scopes, so one consent connects the account in each. The sample provider: its next made-up account added ->
+        {added}."""
         if self.kind != "google":
             return self._add_sample()
-        if not client:                                       # another account, or again: the client kept
-            client = self._read_creds().get("client") or self.store.get("client")
-            if not client:
-                raise Invalid("Paste your OAuth client's JSON first.")
-        if isinstance(client, str):
+        if client:
+            if isinstance(client, str):
+                try:
+                    client = json.loads(client)
+                except ValueError:
+                    raise Invalid("That isn't JSON: paste the whole file Google gave you.") from None
             try:
-                client = json.loads(client)
-            except ValueError:
-                raise Invalid("That isn't JSON: paste the whole file Google gave you.") from None
-        try:
-            client = check_client(client)
-        except ClientError as exc:
-            raise Invalid(str(exc)) from None
-        from galaxia_calendar.google import SCOPES
+                client = self.shared.set_client(check_client(client))
+            except (ClientError, SharedClientError) as exc:
+                raise Invalid(str(exc)) from None
+        else:                                                # another account, or again: the client kept
+            client = self.shared.client()
+            if not client:
+                raise Invalid("Set up a Google client first: \"Set it up for me\", or paste one.")
+        return self._start_sign_in(client, str(hint or "").strip().lower())
+
+    def _start_sign_in(self, client: dict, hint: str = "") -> dict:
         if self._signin:
             self._signin.cancel()
-        self._signin = SignIn(client, SCOPES, self._signed_in, hint=str(hint or ""))
+        self._signin = SignIn(client, self.shared.ask_scopes(hint), self._signed_in, hint=hint)
         url = self._signin.start()
-        self.store.put("client", client)
         self.signing, self.signin_error = True, ""
         self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
         return {"url": url}
@@ -548,13 +622,17 @@ class Core:
                 pv.close()
         except (ProviderError, AttributeError):
             email = ""
-        email = email or PENDING + os.urandom(4).hex()
-        with self._lock:
-            c = self._read_creds()
-            c["client"] = saved["client"]
-            c["home"] = os.path.realpath(self.galaxia.data.home())
-            c.setdefault("accounts", {})[email] = {k: saved.get(k) for k in TOKEN_KEYS}
-            self._write_creds(c)
+        if email:                                            # kept for every app that may use it
+            self.shared.save(email, saved["refresh_token"], saved.get("scopes") or [], saved["client"])
+            self.offers = [x for x in self.offers if x.lower() != email.lower()]
+            self._shared_sig = self.shared.signature()
+        else:                                                # (offline: kept here until its address is known)
+            email = PENDING + os.urandom(4).hex()
+            with self._lock:
+                c = self._read_creds()
+                c["client"] = saved["client"]
+                c.setdefault("accounts", {})[email] = {k: saved.get(k) for k in TOKEN_KEYS}
+                self._write_creds(c)
         a = self._add_account(email)
         self.connect(a)
         self.tell_panels({"kind": "accounts"})
@@ -570,25 +648,29 @@ class Core:
         return {"added": email}
 
     def remove_account(self, email: str) -> dict:
-        """An account removed: its sign-in and its cache deleted (the last one: the client too). Its calendars leave
-        the grid; the others go on as they were."""
+        """An account removed from Calendar: Calendar stops using its sign-in -- revoked at Google and deleted only
+        when no other app uses it (google_home.py) -- and its cache is deleted. Its calendars leave the grid; the
+        others go on as they were."""
         a = self.acct(email)
         with self._lock:
             self.accts.pop(a.email, None)
         if a.pv:
             a.pv.close()
             a.pv = None
+        if self.shared is not None and not a.email.startswith(PENDING):
+            self.shared.leave(a.email)
+            self.offers = [x for x in self.offers if x.lower() != a.email.lower()]
+            self._shared_sig = self.shared.signature()
         with self._lock:
             c = self._read_creds()
             (c.get("accounts") or {}).pop(a.email, None)
             if c.get("accounts"):
                 self._write_creds(c)
             else:
-                try:
-                    os.remove(os.path.join(self.folder, CREDENTIALS))
-                except OSError:
-                    pass
-                self.store.put("client", None)
+                _remove(os.path.join(self.folder, CREDENTIALS))
+            if not self.accts:
+                _remove(os.path.join(self.folder, MOVED))
+            self.store.put("client", None)
         self.store.remove_account(a.email)
         pre = a.email + SEP
         self._synced_once = {k for k in self._synced_once if not k.startswith(pre)}
@@ -608,15 +690,195 @@ class Core:
         return self.setup()
 
     def disconnect(self) -> dict:
-        """Every account removed."""
+        """Every account removed from Calendar (remove_account). The shared client stays for the next sign-in
+        (deleted once no app has an account)."""
         for email in list(self.accts):
             self.remove_account(email)
-        try:
-            os.remove(os.path.join(self.folder, CREDENTIALS))
-        except OSError:
-            pass
+        if self.shared is not None:
+            self.shared.forget_client()
+        _remove(os.path.join(self.folder, CREDENTIALS))
+        _remove(os.path.join(self.folder, MOVED))
         self.store.put("client", None)
         return self.setup()
+
+    # -- the sign-in Calendar shares with the other apps (google_home.py)
+
+    def _home(self) -> str:
+        try:
+            return self.galaxia.data.home()
+        except GalaxiaError:                              # (<home>/apps/calendar/data: the home three folders up)
+            return os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.folder))))
+
+    def _open_shared(self) -> None:
+        """The shared folder opened: Calendar's scopes registered for every sign-in to ask, and what Calendar kept
+        itself before moved in."""
+        from galaxia_calendar.google import SCOPES
+        self.shared = Shared(self._home(), "calendar", SCOPES)
+        self.shared.register()
+        self.auto = AutoSetup(self.shared, "Calendar", "calendar_setup", self._setup_ask, self._setup_stop,
+                              lambda: self.tell_panels({"kind": "status", "setup": self.setup(),
+                                                        "accounts": self.accounts_shown()}))
+        self._take_legacy()
+
+    def _take_legacy(self) -> None:
+        """Calendar's own credentials.json (and a client its cache kept) moved into the shared folder: the client,
+        and each account's sign-in by its address; then kept as credentials.moved.json. An account signed in while
+        its address wasn't known stays here until it is (_rename)."""
+        self._legacy_at = time.time()
+        c = self._read_creds()
+        client = c.get("client") or self.store.get("client")
+        if client:
+            tokens = {e: t for e, t in (c.get("accounts") or {}).items() if not e.startswith(PENDING)}
+            self.shared.take_over(client, tokens)
+            self.store.put("client", None)
+        if not c:
+            return
+        still = {e: t for e, t in (c.get("accounts") or {}).items() if e.startswith(PENDING)}
+        if still:
+            self._write_creds({**c, "accounts": still})
+        else:
+            os.replace(os.path.join(self.folder, CREDENTIALS), os.path.join(self.folder, MOVED))
+            os.chmod(os.path.join(self.folder, MOVED), 0o600)
+
+    def take_shared(self) -> None:
+        """The shared folder read again: each account kept there that Calendar uses, or may use (its scopes granted,
+        the user didn't remove it from Calendar), connected -- again if its token changed; one lacking Calendar's
+        scopes offered ("Connect"); one gone signed out here."""
+        if self.shared is None:
+            return
+        changed = False
+        files = {f["address"].lower(): f for f in self.shared.accounts()}
+        offers = []
+        for address, f in files.items():
+            if self.shared.left(f) and not self.shared.uses(f):
+                continue                                     # (the user removed it from Calendar)
+            if not self.shared.covers(f):
+                offers.append(address)                       # (signed in before Calendar asked for its scopes)
+                continue
+            a = next((x for e, x in self.accts.items() if e.lower() == address), None)
+            if not self.shared.uses(f):
+                f = self.shared.join(address) or f
+            if a is None:
+                a = self._add_account(address)
+                self.connect(a)
+                changed = True
+            elif a.rt != f["refresh_token"] or a.cid != (f.get("client_id") or "") or \
+                    (a.pv is None and a.status in ("expired", "off")):
+                self.connect(a)
+                changed = True
+        for email, a in list(self.accts.items()):
+            if email.startswith(PENDING):
+                continue
+            f = files.get(email.lower())
+            if (f is None or not self.shared.covers(f)) and (a.pv is not None or a.status != "expired"):
+                if a.pv is not None:
+                    a.pv.close()
+                    a.pv = None
+                a.rt = a.cid = ""
+                self._set_status(a, "expired", "Signed out: sign in again" if f is None else
+                                 "Calendar's access isn't granted any more: sign in again")
+                changed = True
+        if offers != self.offers:
+            self.offers = offers
+            changed = True
+        if changed:
+            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+            self.tell_panels({"kind": "accounts"})
+
+    def _shared_looping(self) -> None:
+        while not self._stop.wait(SHARED_EVERY):
+            try:
+                self.look_shared()
+            except Exception:  # noqa: BLE001 - never the loop's end
+                pass
+
+    def look_shared(self) -> None:
+        """One look (the loop's, every SHARED_EVERY seconds): the shared folder changed (another app signed in,
+        removed an account, a new token); "Set it up for me"'s download; with no client yet, the downloads; what
+        Calendar kept itself before, while some of it couldn't move yet."""
+        sig = self.shared.signature()
+        if sig != self._shared_sig:
+            self._shared_sig = sig
+            self.take_shared()
+            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+        if self.auto is not None and self.auto.running():
+            self.auto.poll()
+        now = time.time()
+        if not self.accts and now - self._found_at >= FOUND_EVERY and self.shared.client() is None:
+            self._found_at = now
+            found = self.shared.found()
+            if found != self._found:
+                self._found = found
+                self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+
+    def _google_state(self, client: Optional[dict]) -> Optional[dict]:
+        """What the setup screen shows (never a secret): the client kept (its id's start), a client file found in the
+        downloads, accounts to connect, "Set it up for me"'s progress."""
+        if self.shared is None:
+            return None
+        found = None
+        if client is None and not self.accts:
+            found = self._found = self.shared.found()
+        return {"client": shown_id(client), "found": found, "offers": list(self.offers),
+                "auto": self.auto.public() if self.auto else None}
+
+    def others_of(self, email: str) -> List[str]:
+        """The other apps using an account's sign-in, as the user names them."""
+        if self.shared is None or email.startswith(PENDING):
+            return []
+        return [APP_NAMES.get(x, x.capitalize()) for x in self.shared.others(self.shared.account(email))]
+
+    def use_found(self, name: str, where: str) -> dict:
+        """The client file the setup screen offered, kept as the shared client (the Browser's copy deleted), then
+        signed in with -> {url}."""
+        if self.shared is None:
+            raise Refused("This Calendar runs on the sample calendar.")
+        try:
+            client = self.shared.take_found(name, where)
+        except (SharedClientError, OSError) as exc:
+            raise Invalid(str(exc)) from None
+        self._found = None
+        return self._start_sign_in(client)
+
+    # -- "Set it up for me": Calendar's agent makes the client in the Browser
+
+    def need_auto(self) -> AutoSetup:
+        if self.auto is None:
+            raise Refused("This Calendar runs on the sample calendar.")
+        return self.auto
+
+    def auto_start(self, here: Optional[Here]) -> dict:
+        self._setup_here = here
+        self.need_auto().start()
+        return self.setup()
+
+    def auto_answer(self, addresses) -> dict:
+        if isinstance(addresses, str):
+            addresses = re.split(r"[\s,;]+", addresses)
+        got = [str(x).strip().lower() for x in addresses or [] if str(x).strip()]
+        if not got or not all(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", x) for x in got):
+            raise Invalid("Your Google addresses, such as you@gmail.com.")
+        try:
+            self.need_auto().answer(got)
+        except ValueError as exc:
+            raise Invalid(str(exc)) from None
+        return self.setup()
+
+    def setup_tool(self, args: dict) -> str:
+        if self.auto is None:
+            return "This Calendar runs on the sample calendar: there's nothing to set up."
+        return self.auto.report(args)
+
+    def _setup_ask(self, text: str, said: dict) -> bool:
+        return self.tell_agent(text, said, instance=self._setup_here)
+
+    def _setup_stop(self) -> None:
+        got = self._agent()
+        if got is not None:
+            try:
+                got[0].agents.interrupt(got[1])
+            except GalaxiaError:
+                pass
 
     # -- the sync
 
@@ -1475,3 +1737,10 @@ def _day(v, tz) -> date:
 def span_words(o: dict, tz) -> str:
     return said_span(from_ms(o["start"], tz), from_ms(o["end"], tz), o["all_day"], tz) if not o["all_day"] else \
         said_span(date.fromisoformat(o["day0"]), date.fromisoformat(o["day1"]), True, tz)
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass

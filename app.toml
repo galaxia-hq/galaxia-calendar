@@ -34,7 +34,8 @@ which calendar of which account it will use.
 
 The app's own agent does Calendar's AI features. The app sends it messages starting "(Calendar · ...)": a quick add it
 couldn't read, a time to find, the day's brief, a meeting to prepare. Do exactly what such a message asks: propose
-with calendar_propose, or write with calendar_note, giving the message's `request` id."""
+with calendar_propose, or write with calendar_note, giving the message's `request` id. One asks you to make the user's
+Google sign-in client in the Browser: report each step with calendar_setup, and use it for nothing else."""
 
 [[links]]
 form = "event/<id>"
@@ -87,6 +88,11 @@ shape = "notice"
 line = "Prepare: {title}, {when}"
 open = "ag://calendar/event/{id}"
 
+[[messages]]
+kind = "setup"
+shape = "notice"
+line = "Google setup: {what}"
+
 [capabilities]
 message_agents = true
 notify = true
@@ -129,3 +135,8 @@ description = "An agent proposed a calendar change for the user to accept: {prop
 [[events]]
 name = "calendar.settled"
 description = "The user answered an agent's proposal: {proposal, outcome: accepted | edited | discarded}."
+
+[[tools]]
+name = "setup"
+description = "Only when a \"(Calendar · setup ...)\" message asks: your progress making the user's Google client in the Browser, step by step, shown on Calendar's setup screen. Its answer says whether to go on, wait, or stop (the user cancelled)."
+input_schema = { type = "object", properties = { request = { type = "string", description = "the setup's request id, from the message" }, step = { type = "string", enum = ["browser", "login", "project", "apis", "consent", "publish", "client", "download"] }, state = { type = "string", enum = ["now", "done", "your_turn", "failed"] }, note = { type = "string", description = "a few words for the user: what you're doing, what they should do, or why it failed (\"no_browser\": no Browser in your task)" }, account = { type = "string", description = "the Google account the console uses (its address)" }, project = { type = "string", description = "the new project's id" }, need = { type = "string", enum = ["addresses"], description = "with state your_turn on step publish: publishing was refused, the user's addresses are needed as test users" } }, required = ["request", "step", "state"] }

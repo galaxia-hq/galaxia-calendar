@@ -344,6 +344,7 @@ galaxia.notices.onOpen(async (where) => {
   post("notified", { where: where || {} }).catch(() => {});
   if (where && where.event) return openEventById(where.event);
   if (where && where.day) return go(where.day, S.view === "month" || S.view === "schedule" ? "day" : null);
+  if (where && where.signin) return A.openSettings();        // a sign-in lapsed: its "Sign in again" there (and the banner)
 });
 
 // -- the compact (minimized) form

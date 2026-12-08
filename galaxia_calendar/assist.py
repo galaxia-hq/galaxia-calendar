@@ -37,6 +37,7 @@ SETTING_OF = {"quick_add": "ai_quick_add", "find_time": "ai_find_time", "brief":
 
 class Assist:
     def _assist_init(self) -> None:
+        self.held_asks: List[dict] = []          # (GALAXIA_CALENDAR_AGENTS=held: what would have been sent)
         self._views: Dict[str, dict] = {}
         self._view_timers: Dict[str, threading.Timer] = {}
         self._view_told: Dict[str, tuple] = {}
@@ -375,6 +376,7 @@ class Assist:
         """`text` to its own agent: sent (as its kind, `said`), or the agent started with it if it has none. Busy:
         kept and sent again later. -> whether it went, or waits to."""
         if os.environ.get(AGENTS_ENV, "").lower() == "held":
+            self.held_asks.append({"text": text, "said": said})
             return True
         got = self._agent()
         try:

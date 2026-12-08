@@ -283,7 +283,7 @@ function drawSettingsIn(box) {
   box.replaceChildren(el("div", { class: "set-in" },
     el("div", { class: "e-bar" }, el("button", { type: "button", class: "icon-btn", "aria-label": "Close settings", onclick: closeSettings }, icon("x")),
       el("h1", { class: "set-title" }, "Settings")),
-    sec("Accounts", ...accountRows(), el("div", { class: "row wrap" },
+    sec("Accounts", ...accountRows(), ...offerRows(), el("div", { class: "row wrap" },
       el("button", { type: "button", class: "btn", onclick: addAccount, disabled: !!setup.signing }, icon("plus"), "Add account"),
       setup.signing ? el("span", { class: "row p-sub", role: "status" }, el("span", { class: "spin" }), "Waiting for Google…",
         el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Cancel")) : null,
@@ -348,6 +348,14 @@ function accountRows() {
   });
 }
 
+/** Accounts another app signed in without Calendar's access: one click (an incremental consent) connects each. */
+function offerRows() {
+  return ((S.setup && S.setup.google && S.setup.google.offers) || []).map((addr) => el("div", { class: "acct-row offer", "data-offer": addr },
+    el("span", { class: "acct-dot lg", style: "--c:var(--axis)", "aria-hidden": "true" }),
+    el("div", { class: "acct-who" }, el("div", {}, addr), el("div", { class: "p-sub" }, "Signed in for another app")),
+    el("div", { class: "row wrap acct-acts" }, el("button", { type: "button", class: "btn primary sm", onclick: () => signInAgain(addr) }, `Connect ${addr}`))));
+}
+
 function defaultCalSelect(s) {
   const acct = s.default_account || "";
   const cals = S.calendars.filter((c) => c.writable && (!acct || c.account === acct));
@@ -405,7 +413,9 @@ function removeAccount(a) {
   };
   box.replaceChildren(el("div", { class: "modal-in", role: "alertdialog", "aria-labelledby": "rm-t" },
     el("h2", { id: "rm-t" }, `Remove ${a.label || a.email}?`),
-    el("p", { class: "p-sub" }, `Its calendars leave Calendar, and its sign-in and the copy kept here are deleted. Nothing changes in Google; you can add the account again.`),
+    el("p", { class: "p-sub" }, `Its calendars leave Calendar, and the copy kept here is deleted. ` +
+      ((a.others || []).length ? `${a.others.join(" and ")} still uses its Google sign-in. ` : "Its Google sign-in is turned off, since no other app uses it. ") +
+      "Nothing changes in Google; you can add the account again."),
     el("div", { class: "b-actions" },
       el("button", { type: "button", class: "btn", onclick: () => finish(false) }, "Cancel"),
       el("button", { type: "button", class: "btn primary danger", onclick: () => finish(true) }, "Remove"))));
@@ -490,6 +500,18 @@ export function drawSetup() {
       S.consentUrl ? el("p", {}, el("a", { href: S.consentUrl, target: "_blank", rel: "noopener" }, "Open Google's sign-in page again")) : null,
       el("div", { class: "row" }, el("span", { class: "spin" }), el("span", { class: "p-sub" }, "Waiting for Google…")),
       el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Start over")));
+    return;
+  }
+  if (s.google) {                                     // the setup both apps share (google-setup.js)
+    const inner = el("div");
+    window.GoogleSetup.draw(inner, { app: "Calendar", google: s.google, signing: s.signing, error: s.signin_error || "",
+      post, open: (url) => { const w = window.open(url, "_blank", "noopener"); if (!w) toast("Open the page with the link in the panel."); },
+      signIn: async (client, address) => { const r = await post("signin", { client: client || null, hint: address || "" }); openConsent(r.url); await A.loadState(); },
+      manual: STEPS.map(([t, href, sub]) => [t, href, sub]),
+      lead: "Calendar signs in to Google with a client of your own, so your calendar goes only between this computer and Google. You make it once in Google Cloud; Mail uses it too." });
+    box.replaceChildren(el("div", { class: "setup-in" },
+      el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("logo")),
+      el("h2", {}, "Connect your Google Calendar"), inner));
     return;
   }
   // (what was pasted kept in S: the screen is drawn again as the connection's state changes)
