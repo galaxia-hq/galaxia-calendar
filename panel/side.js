@@ -87,6 +87,8 @@ export function drawSide() {
       el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
       el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")),
       el("span", { class: "cal-name" }, c.name), !c.writable ? el("span", { class: "cal-ro", title: "Read only" }, icon("lock")) : null))));
+  if (narrow()) parts.push(el("button", { type: "button", class: "btn side-set", onclick: () => { S.sideNarrow = false; drawBar(); drawSide(); openSettings(); } },
+    el("span", {}, "Settings")));
   box.replaceChildren(...parts);
 }
 

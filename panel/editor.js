@@ -6,7 +6,7 @@ import { addDays, dayLabel, dayOf, daysBetween, minutesOf, spanLabel, timeLabel,
 import { buildRule, describe, parseRule, presetOf, presets } from "./rrule.js";
 import { askScope } from "./pop.js";
 
-export const COLORS = [["", "Calendar colour"], ["11", "Tomato", "#d50000"], ["4", "Flamingo", "#e67c73"], ["6", "Tangerine", "#f4511e"],
+export const COLORS = [["", "Calendar color"], ["11", "Tomato", "#d50000"], ["4", "Flamingo", "#e67c73"], ["6", "Tangerine", "#f4511e"],
   ["5", "Banana", "#f6bf26"], ["2", "Sage", "#33b679"], ["10", "Basil", "#0b8043"], ["7", "Peacock", "#039be5"],
   ["9", "Blueberry", "#3f51b5"], ["1", "Lavender", "#7986cb"], ["3", "Grape", "#8e24aa"], ["8", "Graphite", "#616161"]];
 
@@ -193,6 +193,7 @@ function drawDetails() {
       el("input", { type: "number", min: "0", class: "num", value: n, "aria-label": "Notify before", onchange: (e) => change(Math.max(0, +e.target.value || 0), unit) }),
       el("select", { "aria-label": "Unit", onchange: (e) => change(n, +e.target.value) },
         ...[[1, "minutes"], [60, "hours"], [1440, "days"], [10080, "weeks"]].map(([u, t]) => el("option", { value: u, selected: u === unit }, t))),
+      el("span", { class: "p-sub" }, "before"),
       el("button", { type: "button", class: "icon-btn", "aria-label": "Remove notification", onclick: () => setRems(rems.filter((_, j) => j !== i)) }, icon("x")));
   };
   return el("div", { class: "e-details" },
@@ -208,7 +209,7 @@ function drawDetails() {
     field("cal", el("div", { class: "row wrap" },
       el("select", { "aria-label": "Calendar", onchange: (e) => { E.cal = e.target.value; draw(); } },
         ...cals.map((c) => el("option", { value: c.id, selected: c.id === E.cal }, c.name))),
-      el("select", { "aria-label": "Event colour", class: "e-color", style: `--c:${(COLORS.find((x) => x[0] === E.colorId) || [])[2] || (cal || {}).color || "#039be5"}`,
+      el("select", { "aria-label": "Event color", class: "e-color", style: `--c:${(COLORS.find((x) => x[0] === E.colorId) || [])[2] || (cal || {}).color || "#039be5"}`,
         onchange: (e) => { E.colorId = e.target.value; draw(); } },
       ...COLORS.map(([v, t]) => el("option", { value: v, selected: v === E.colorId }, t))))),
     field("busy", el("div", { class: "row wrap" },

@@ -147,7 +147,8 @@ export function openPop(o, anchor) {
   box.hidden = false;
   box.setAttribute("aria-label", o.title || "Event");
   place(box, anchor);
-  tools.querySelector("button, a")?.focus({ preventScroll: true });
+  box.tabIndex = -1;
+  box.focus({ preventScroll: true });
   A.viewChanged();
 }
 
@@ -231,7 +232,7 @@ export function openProposal(p, anchor) {
   box.replaceChildren(
     el("div", { class: "p-tools" }, el("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => closePop() }, icon("x"))),
     el("div", { class: "p-body" },
-      el("div", { class: "p-head" }, el("span", { class: "p-swatch ghosty", style: "--c:#1a73e8" }),
+      el("div", { class: "p-head" }, el("span", { class: "p-swatch ghosty", style: "--c:var(--accent)" }),
         el("div", {}, el("div", { class: "p-kicker" }, icon("spark"), `Suggested by ${p.by || "an agent"}`),
           el("h2", { class: "p-title" }, f.title || p.target_title || "(No title)"),
           el("div", { class: "p-when" }, proposalWords(p)))),
@@ -246,7 +247,8 @@ export function openProposal(p, anchor) {
         el("button", { type: "button", class: "btn", onclick: () => A.settle(p, "discard") }, "Discard"))));
   box.hidden = false;
   place(box, anchor);
-  box.querySelector(".p-actions .btn")?.focus({ preventScroll: true });
+  box.tabIndex = -1;
+  box.focus({ preventScroll: true });
 }
 
 // -- the quick "Save" bubble

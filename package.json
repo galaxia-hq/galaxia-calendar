@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@12.16.1",
   "scripts": {
-    "test": "node --test tests/panel/",
+    "test": "node --test tests/panel/*.test.js",
     "e2e": "playwright test"
   },
   "devDependencies": {

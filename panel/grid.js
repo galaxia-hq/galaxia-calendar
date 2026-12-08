@@ -132,8 +132,9 @@ function label(o) {
 /** A timed event's block in a day's column. */
 function block(o, piece) {
   const top = piece.start * PPM, h = Math.max((piece.end - piece.start) * PPM, 14);
-  const width = piece.cols > 1 ? (100 * piece.span) / piece.cols : 100;
-  const left = (100 * piece.col) / piece.cols;
+  let width = piece.cols > 1 ? (100 * piece.span) / piece.cols : 100;
+  let left = (100 * piece.col) / piece.cols;
+  if (piece.over) { const l2 = Math.max(16, left * 0.55); width += left - l2; left = l2; }   // indented over the one under it
   const short = piece.end - piece.start < 40;
   const startMin = minutesOf(o.start, S.tz), endMin = minutesOf(o.end, S.tz);
   const time = spanLabel(startMin, endMin || DAY_MIN);
@@ -145,7 +146,7 @@ function block(o, piece) {
   return el("div", {
     class: `${evClasses(o)}${short ? " short" : ""}`, role: "button", tabindex: "0", "data-id": o.id,
     "aria-label": label(o) + (o.ghost ? ", suggested by an agent" : ""),
-    style: `top:${top}px;height:${h}px;left:calc(${left}% + 1px);width:calc(${width}% - ${piece.col + piece.span >= piece.cols ? 8 : 3}px);--c:${o.color}`,
+    style: `top:${top}px;height:${h}px;left:calc(${left}% + 1px);width:calc(${width}% - ${piece.col + piece.span >= piece.cols ? 8 : 3}px);--c:${o.color};--z:${Math.min(piece.z || 1, 9)}`,
   }, ...kids, o.ghost || o.quick || !o.can_edit ? null : el("span", { class: "ev-grip", "aria-hidden": "true" }));
 }
 
@@ -242,7 +243,7 @@ function drawGrid(box) {
   if (scrollTop !== null) scroll.scrollTop = scrollTop;
   else {
     const nm = nowMinutesIn();
-    const m = !days.includes(t) ? 7 * 60 + 45 : nm < 8 * 60 ? Math.max(0, nm - 60) : Math.max(7 * 60 + 45, nm - 180);
+    const m = !days.includes(t) ? 7 * 60 + 30 : nm < 8 * 60 ? Math.max(0, nm - 60) : Math.max(7 * 60 + 30, nm - 210);
     scroll.scrollTop = m * PPM;
   }
   scroll.querySelector(".g-cols").addEventListener("pointerdown", pressGrid);

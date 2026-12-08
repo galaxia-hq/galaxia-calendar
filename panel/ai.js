@@ -205,8 +205,8 @@ export async function loadBrief() {
   drawBrief();
 }
 
-const FACT_WORDS = { conflict: ["conflict", "conflicts"], stretch: ["back-to-back stretch", "back-to-back stretches"],
-  no_agenda: ["without an agenda", "without an agenda"], unanswered: ["to answer", "to answer"] };
+const FACT_WORDS = { conflict: ["conflict", "conflicts"], stretch: ["back-to-back", "back-to-back"],
+  no_agenda: ["no agenda", "no agenda"], unanswered: ["to answer", "to answer"] };
 
 export function drawBrief() {
   const box = $("brief");
@@ -243,7 +243,7 @@ export function drawBrief() {
     else kids.push(el("ul", { class: "facts" }, ...facts.slice(0, 8).map((f) => el("li", {}, f.text))));
     body = el("div", { class: "brief-body" }, ...kids);
   }
-  box.replaceChildren(head, body);
+  box.replaceChildren(...[head, body].filter(Boolean));
   box.hidden = false;
 }
 

@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterator, List, Optional, Tuple
 
-from galaxia_calendar.times import UTC, parse_rfc3339, zone
+from galaxia_calendar.times import UTC, parse_in, parse_rfc3339, zone
 
 DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -193,11 +193,11 @@ def expand(series: dict, t0: datetime, t1: datetime, tz) -> List[Tuple[str, date
         first = datetime(d0.year, d0.month, d0.day, tzinfo=ztz)
     else:
         ztz = zone(st.get("timeZone") or "") if st.get("timeZone") else None
-        first = parse_rfc3339(st["dateTime"])
+        first = parse_in(st["dateTime"], ztz or UTC)
         if ztz is None:
             ztz = first.tzinfo or UTC
         first = first.astimezone(ztz)
-        span = parse_rfc3339(en.get("dateTime") or st["dateTime"]) - parse_rfc3339(st["dateTime"])
+        span = parse_in(en.get("dateTime") or st["dateTime"], ztz) - parse_in(st["dateTime"], ztz)
     exdates = {_stamp(x, all_day) for x in _dates_of(series, "EXDATE", ztz)}
     out: List[Tuple[str, datetime, datetime]] = []
 

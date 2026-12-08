@@ -91,7 +91,7 @@ class Core:
         if self.pv is None and self.status in ("offline", "connecting") and self.kind == "google":
             self.connect_kept()
         if self.pv is not None:
-            self.sync()
+            self.sync(wait=False)
         try:
             self.remind()
             self.brief_due()
@@ -314,10 +314,11 @@ class Core:
             return 0, 1
         return ms(moment(e["start"], tz)), ms(moment(e.get("end") or e["start"], tz))
 
-    def sync(self) -> bool:
-        """The calendars and their events read again (only what changed, by sync token) -> whether it worked."""
+    def sync(self, wait: bool = True) -> bool:
+        """The calendars and their events read again (only what changed, by sync token) -> whether it worked. One
+        sync at a time: `wait` for one running to end first (else skipped)."""
         pv = self.pv
-        if pv is None or not self._sync_lock.acquire(blocking=False):
+        if pv is None or not self._sync_lock.acquire(timeout=60 if wait else 0):
             return False
         changed_any = False
         try:

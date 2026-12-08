@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 
 const PYTHON = process.env.GALAXIA_PYTHON || "python3";
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
-process.env.GALAXIA_CALENDAR_PROVIDER = "sample";
+process.env.GALAXIA_CALENDAR_PROVIDER = process.env.CALENDAR_E2E_PROVIDER || "sample"; // ("google": its setup screen)
 process.env.GALAXIA_CALENDAR_AGENTS = "held";
 delete process.env.GALAXIA_CALENDAR_GOOGLE; // never a fake's left over
 execFileSync(PYTHON, ["-m", "galaxia.testing.e2e_path", "--link", "e2e/galaxia"]);

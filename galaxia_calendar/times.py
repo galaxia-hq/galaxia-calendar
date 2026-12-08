@@ -65,6 +65,12 @@ def parse_rfc3339(s: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+def parse_in(s: str, tz: tzinfo) -> datetime:
+    """An RFC 3339 time; one with no offset read in `tz` (the event's own zone)."""
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+
+
 def parse_day(s: str) -> date:
     return date.fromisoformat(s[:10])
 

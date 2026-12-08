@@ -40,7 +40,7 @@ from galaxia_calendar.core import UNDO_WAIT, Core
 from galaxia_calendar.times import at_midnight, from_ms, parse_day
 
 
-class Calendar(Core, Assist):
+class Calendar(Assist, Core):            # (Assist's hooks first: changed_by_others, answered_invite)
     def __init__(self, galaxia, make_provider=None):
         Core.__init__(self, galaxia, make_provider)
         self._assist_init()

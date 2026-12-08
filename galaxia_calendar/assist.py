@@ -279,7 +279,8 @@ class Assist:
     def brief_due(self) -> None:
         """The day's brief asked of its own agent once its time (brief_time) has come, if it's on."""
         s = self.settings()
-        if self.pv is None or not s["ai_brief"] or self.status != "connected":
+        if self.pv is None or not s["ai_brief"] or self.status != "connected" or \
+                os.environ.get(AGENTS_ENV, "").lower() == "held":
             return
         tz = self.tz()
         now = datetime.fromtimestamp(time.time(), tz)
