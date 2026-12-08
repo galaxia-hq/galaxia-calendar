@@ -529,8 +529,9 @@ class OwnAgentTest(unittest.TestCase):
 
     def test_the_morning_brief_is_asked_once_and_notified(self):
         self.h.post("settings", {"brief_time": "00:00"})
+        day = self.h.today                     # (a day with events: one with nothing on isn't briefed)
         with mock.patch("galaxia_calendar.assist.datetime") as dt:
-            dt.fromtimestamp.side_effect = lambda t, tz=None: datetime(2026, 1, 5, 8, 0, tzinfo=tz)
+            dt.fromtimestamp.side_effect = lambda t, tz=None: datetime(day.year, day.month, day.day, 8, 0, tzinfo=tz)
             dt.side_effect = datetime
             self.h.app.brief_due()
             self.h.app.brief_due()
