@@ -36,6 +36,15 @@ async function api(panel: FrameLocator, instance: string, path: string, body?: o
 
 const fake = (page: Page, what: string) => page.request.post(`${FAKE}/_fake/${what}`);
 
+/** Text pasted into a box, as a paste fills it (Playwright's fill leaves this textarea empty in Firefox). */
+async function pasted(box: import("@playwright/test").Locator, text: string) {
+  await box.evaluate((n, v) => {
+    (n as HTMLTextAreaElement).value = v;
+    n.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+  }, text);
+  await expect(box).toHaveValue(text);
+}
+
 /** A press that opens Google's consent page in a tab of its own (the fake's: straight back to the app). */
 async function consented(page: Page, press: () => Promise<void>) {
   const tab = page.context().waitForEvent("page");
@@ -69,13 +78,13 @@ test("the setup screen, two accounts signed in, one expired and offline, signed 
     await expect(link).toHaveAttribute("target", "_blank");
   }
   // a client that isn't one: said why
-  await setup.getByLabel("Your OAuth client's JSON").fill('{"web": {"client_id": "x"}}');
+  await pasted(setup.getByLabel("Your OAuth client's JSON"), '{"web": {"client_id": "x"}}');
   await setup.getByRole("button", { name: "Sign in with Google" }).click();
   await expect(setup.locator(".err")).toContainText("Web application client");
   // the consent page waiting: the screen says so, with the link again and Start over
   await fake(page, "hold?on=1");
   const client = await (await page.request.get(`${FAKE}/_fake/client`)).text();
-  await setup.getByLabel("Your OAuth client's JSON").fill(client);
+  await pasted(setup.getByLabel("Your OAuth client's JSON"), client);
   expect(await consented(page, () => setup.getByRole("button", { name: "Sign in with Google" }).click())).toContain("Choose an account");
   await expect(setup.getByRole("heading", { name: "Finish signing in in your browser" })).toBeVisible();
   await expect(setup.getByRole("link", { name: "Open Google's sign-in page again" })).toHaveAttribute("href", new RegExp(`^${FAKE}/o/oauth2/auth\\?`));

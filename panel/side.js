@@ -251,7 +251,7 @@ export function closeSettings() {
 async function set(k, v) {
   try {
     const r = await post("settings", { [k]: v });
-    S.settings = r.settings;
+    A.takeSettings(r.settings);
     if (k === "default_account" || k === "default_calendar") await A.loadState();   // (where new events go)
     A.renderAll();
   } catch (err) {
@@ -472,7 +472,7 @@ export function drawSetup() {
   const need = !!S.setup && !S.accounts.length;
   $("body").hidden = need;
   $("app").classList.toggle("in-setup", need);
-  if (!need) { box.hidden = true; box.replaceChildren(); return; }
+  if (!need) { box.hidden = true; box.replaceChildren(); S.pasted = ""; return; }
   box.hidden = false;
   if (s.provider !== "google") {                      // (the sample, every made-up account removed)
     box.replaceChildren(el("div", { class: "setup-in" },
@@ -491,14 +491,15 @@ export function drawSetup() {
       el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Start over")));
     return;
   }
-  let pasted = "";
+  // (what was pasted kept in S: the screen is drawn again as the connection's state changes)
   const area = el("textarea", { rows: "4", class: "mono", placeholder: '{"installed": {"client_id": "…", "client_secret": "…", …}}', "aria-label": "Your OAuth client's JSON",
-    oninput: (e) => { pasted = e.target.value; err.textContent = ""; } });
+    oninput: (e) => { S.pasted = e.target.value; err.textContent = ""; } });
+  area.value = S.pasted || "";
   const err = el("div", { class: "err", role: "alert" }, s.signin_error || s.error || "");
   const go = el("button", { type: "button", class: "btn primary google", onclick: async () => {
     go.disabled = true;
     try {
-      const r = await post("signin", { client: pasted || null });
+      const r = await post("signin", { client: S.pasted || null });
       openConsent(r.url);
       await A.loadState();
     } catch (e) {
@@ -512,7 +513,7 @@ export function drawSetup() {
     e.preventDefault();
     drop.classList.remove("over");
     const f = e.dataTransfer.files[0];
-    if (f) { area.value = await f.text(); pasted = area.value; }
+    if (f) { area.value = await f.text(); S.pasted = area.value; }
   });
   box.replaceChildren(el("div", { class: "setup-in" },
     el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("cal")),

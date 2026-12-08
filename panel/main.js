@@ -17,6 +17,14 @@ S.view = keep.get("view", "week");
 
 // -- what the panel loads
 
+/** Settings heard (a route's answer, or the backend telling every panel): kept unless older than those held -- a
+ * change's telling may come after the answer to the next change -> whether they were taken. */
+export function takeSettings(s) {
+  if (!s || (S.settings && (s._v || 0) < (S.settings._v || 0))) return false;
+  S.settings = s;
+  return true;
+}
+
 let loading = 0, stating = 0;
 export async function loadState() {
   const mine = ++stating;
@@ -24,8 +32,10 @@ export async function loadState() {
     const st = await get("state");
     if (mine !== stating) return;                     // (a later one asked: its answer, not this older one, is drawn)
     S.setup = st.setup;
-    S.settings = st.settings;
+    takeSettings(st.settings);
     S.accounts = st.accounts || [];
+    const cals = (list) => JSON.stringify((list || []).map((x) => [x.id, x.shown, x.color]));
+    const redraw = cals(S.calendars) !== cals(st.calendars);
     S.calendars = st.calendars;
     S.defaultCal = st.default_cal || "";
     S.tz = st.tz || "UTC";
@@ -43,6 +53,7 @@ export async function loadState() {
     A.drawBrief();
     A.drawSettings();
     drawBar();
+    if (redraw && S.range) render();                 // (another account's calendars: the events drawn are filtered by them)
     staleLater();
   } catch (err) {
     failed(err, "Couldn't reach Calendar's backend");
@@ -314,7 +325,7 @@ galaxia.ui.onMessage((m) => {
   } else if (m.kind === "accounts") loadState().then(load);
   else if (m.kind === "synced") { if (S.setup) S.setup.last_sync = m.at; if (m.changed) { loadState(); load(); } }
   else if (m.kind === "changed") { load(); loadState(); }
-  else if (m.kind === "settings") { S.settings = m.settings; renderAll(); load(); }
+  else if (m.kind === "settings") { if (takeSettings(m.settings)) { renderAll(); load(); } }
   else if (m.kind === "asks" || m.kind === "proposals") loadState().then(() => { render(); A.refreshPop(); A.loadBrief(); });
   else if (m.kind === "note") {
     if (String(m.key).startsWith("brief:")) { loadState().then(() => A.loadBrief()); }
@@ -356,7 +367,7 @@ new ResizeObserver(() => {
 }).observe($("app"));
 
 Object.assign(A, {
-  load, loadState, renderAll, go, setView, step: (d) => go(step(d)), viewChanged, openFound, openSearch, closeAll, focusQuick, editSelected, deleteSelected,
+  load, loadState, renderAll, takeSettings, go, setView, step: (d) => go(step(d)), viewChanged, openFound, openSearch, closeAll, focusQuick, editSelected, deleteSelected,
   span: () => span(),
   defaultCalendar: () => (S.calendars.some((c) => c.id === S.defaultCal && c.writable) ? S.defaultCal : "") ||
     (S.calendars.find((c) => c.primary && c.writable) || S.calendars.find((c) => c.writable) || {}).id || "",

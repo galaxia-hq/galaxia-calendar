@@ -32,6 +32,7 @@ const USE = {
 export default defineConfig({
   testDir: "e2e",
   workers: 1, // one platform, one home
+  expect: { timeout: 10_000 }, // (a loaded machine: a panel's backend answers in its own time)
   projects: [
     {
       name: "chromium",

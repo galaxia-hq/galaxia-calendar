@@ -312,6 +312,7 @@ class Core:
         got = {**DEFAULTS, **(self.store.get("settings") or {})}
         if got["week_start"] is None:
             got["week_start"] = int(self.account.get("week_start") or 0)
+        got["_v"] = int(self.store.get("settings_v") or 0)   # (which change: the panel keeps the latest it hears)
         return got
 
     def tz_name(self) -> str:
@@ -323,6 +324,8 @@ class Core:
     def set_settings(self, ask: dict) -> dict:
         s = dict(self.store.get("settings") or {})
         for k, v in ask.items():
+            if k == "_v":
+                continue
             if k not in DEFAULTS:
                 raise Invalid(f"{k}: not a setting")
             if k == "tell_agents" and v not in TELL:
@@ -366,6 +369,7 @@ class Core:
                         s["default_account"] = split(v)[0]
             s[k] = v
         self.store.put("settings", s)
+        self.store.put("settings_v", int(self.store.get("settings_v") or 0) + 1)
         self.tell_panels({"kind": "settings", "settings": self.settings()})
         return self.settings()
 

@@ -109,6 +109,13 @@ test("quick add in plain words, then the full editor", async ({ page }) => {
   await ev(panel, own("Quarterly retro")).click();
   await expect(panel.locator("#pop")).toContainText(/Weekly on/);
   await expect(panel.locator("#pop").getByRole("link", { name: /Join with Google Meet/ })).toBeVisible();
+  // (what it made deleted: the sample is kept across the tests and engines of a run)
+  await panel.locator("#pop").getByRole("button", { name: "Delete event" }).click();
+  await panel.locator("#modal").getByRole("radio", { name: "All events" }).check();
+  await panel.locator("#modal").getByRole("button", { name: "OK" }).click();
+  await expect(panel.locator("#view [data-id]", { hasText: own("Quarterly retro") })).toHaveCount(0);
+  await ev(panel, "Team lunch").click();
+  await panel.locator("#pop").getByRole("button", { name: "Delete event" }).click();
 });
 
 test("an agent's proposal shows as a ghost, and the user accepts it", async ({ page }) => {
@@ -123,8 +130,8 @@ test("an agent's proposal shows as a ghost, and the user accepts it", async ({ p
   await expect(tray).toContainText(title);
   await expect(tray).toContainText("Ana asked for 30 minutes");
   await expect(panel.locator("#view .ev.ghost", { hasText: title })).toBeVisible();
-  await tray.getByRole("button", { name: "Accept" }).click();
-  await expect(tray).toBeHidden();
+  await tray.locator(".card", { hasText: title }).getByRole("button", { name: "Accept" }).click();
+  await expect(tray).not.toContainText(title);
   await expect(panel.locator("#view .ev:not(.ghost)", { hasText: title })).toBeVisible();
 });
 

@@ -3,6 +3,12 @@
 Your Google Calendar beside your agents, looking and working like Google Calendar, with AI that proposes and never
 writes on its own.
 
+- **Several Google accounts in one grid** (work and personal, say), as Notion Calendar and Fantastical show them.
+  The calendars are grouped by account in the side column, each account a foldable header with its name, address,
+  colour and state. An event two accounts have (one invited the other, or both were invited) is drawn once, marked
+  with both. New events go to the default calendar of the default account, or the account last used. Changes and
+  answers go through the account an event belongs to. Find a time, free/busy, the daily brief and its conflicts
+  count your busy times in every account.
 - **Views:** Day, Week, Month, Schedule, and 3 days for a narrow panel. A mini month, your calendars with their
   colors, a current-time line, an all-day row, overlapping events side by side, and working hours shaded.
 - **Events:** drag in the grid to create, drag an event to move it, drag its bottom edge to resize. Each asks for a
@@ -11,9 +17,9 @@ writes on its own.
   autocomplete, video, reminders, color, busy/free and visibility, plus a Find a time tab with everyone's free/busy.
 - **Keys:** `d` `w` `m` `a` `x` switch views, `t` today, `j`/`k` or the arrows next/previous, `c` create, `e` edit,
   Delete to delete, `/` search, `q` quick add, ⌘K for every command.
-- **AI, by the app's own agent:** quick add in plain words ("Lunch with Maya Fri 1pm at Nopa" is read at once; what
-  the app can't read goes to the agent), finding a time with AI, a daily brief each morning, and meeting prep notes.
-  Each can be turned off in the settings.
+- **AI, by the app's own agent** (shown with Galaxia's mark): quick add in plain words ("Lunch with Maya Fri 1pm at
+  Nopa" is read at once; what the app can't read goes to the agent), finding a time with AI, a daily brief each
+  morning, and meeting prep notes. Each can be turned off in the settings.
 - **Agents working with Calendar** read your calendar and propose: new events, changes, deletions and answers to
   invitations. Each shows as a ghost event with Accept, Edit and Discard, and the agent is told what you chose.
   Nothing is written to Google, and no invitation goes out, until you accept.
@@ -35,18 +41,25 @@ Google. The panel walks you through it:
    JSON.
 5. Paste the JSON into the panel (or drop the file) and click "Sign in with Google".
 
+To add another account, open the settings, then Accounts > Add account. Calendar uses the same client, and Google
+asks which account to use. Each account keeps its own sign-in and syncs on its own: one that expires or goes
+offline shows its state by its name, and "Sign in again" fixes it, while the others carry on. Removing an account
+deletes its sign-in and its copy of the calendar. Nothing changes in Google.
+
 Sign-in is Google's installed-app flow: PKCE and a redirect to a listener on `127.0.0.1` that the backend runs. The
-client and the refresh token are kept in the app's data folder (`credentials.json`, readable by you only).
-Disconnect in the settings deletes them. Calendar asks only for the `calendar` scope.
+client (once) and each account's refresh token are kept in the app's data folder (`credentials.json`, readable by you
+only). Removing an account deletes its token; removing the last deletes the client too. Calendar asks only for the
+`calendar` scope.
 
 The app keeps a local cache (`calendar.db`) and syncs about every 30 seconds while Galaxia runs, by Google's sync
 tokens. Google is behind one provider interface (`galaxia_calendar/providers.py`), so another service can be added.
 
 ## Trying it without Google
 
-`GALAXIA_CALENDAR_PROVIDER=sample` makes Calendar use a made-up calendar placed around today, rich enough to show every
-feature. `GALAXIA_CALENDAR_AGENTS=held` keeps the AI's asks without starting an agent. Both are for trying the app and
-for its tests; the panel never offers them. On a scratch home:
+`GALAXIA_CALENDAR_PROVIDER=sample` makes Calendar use made-up calendars placed around today, rich enough to show
+every feature. There are two made-up accounts, work and personal, with a clash between them and a dinner both have.
+Add account adds a third. `GALAXIA_CALENDAR_AGENTS=held` keeps the AI's asks without starting an agent. Both are for
+trying the app and for its tests; the panel never offers them. On a scratch home:
 
 ```sh
 GALAXIA_CALENDAR_PROVIDER=sample GALAXIA_CALENDAR_AGENTS=held \
@@ -87,8 +100,16 @@ corepack pnpm e2e                                                               
 ```
 
 The Python tests run the real Google provider and sign-in against `tests/fake_google.py`, a fake of Google's token
-endpoint and Calendar API served on `127.0.0.1`. They never reach Google. `SHOTS=<folder> corepack pnpm e2e
-e2e/shots.spec.ts` takes screenshots of the panel, light and dark, wide and narrow.
+endpoint and Calendar API served on `127.0.0.1`. The fake serves several accounts. They never reach Google.
+
+The browser tests run three servers from `playwright.config.ts`:
+- a platform on the sample calendar (`GALAXIA_E2E_PORT`);
+- the fake Google, run on its own (the port after next), which plays Google's consent page;
+- a second platform with Calendar on that fake Google (the port after).
+
+`e2e/controls.spec.ts` clicks every control of the panel, and `e2e/google.spec.ts` signs in, adds an account, and
+handles an expired or offline account. `CONTROLS.md` lists every control and the test that covers it.
+`SHOTS=<folder> corepack pnpm e2e e2e/shots.spec.ts` takes screenshots of the panel, light and dark, wide and narrow.
 
 ## CI
 

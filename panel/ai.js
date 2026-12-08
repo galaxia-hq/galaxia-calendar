@@ -1,7 +1,7 @@
 // The AI in the panel, all of it done by the app's own agent (or proposed by any attached agent): quick add in plain
 // words (read here at once when it can be, else asked of the agent), the agents' suggestions waiting for the user
 // (the tray, and ghost events in the grid), finding a time with AI, the daily brief at the top of Day and Week, and
-// a shimmer wherever the AI is working.
+// a muted pulse wherever the AI is working, and Galaxia's mark wherever AI is shown.
 import { A, S, $, accountName, at, calendarOf, el, failed, get, icon, keep, mark, multi, now, nowMinutes, post, richText, toast, today } from "./state.js";
 import { addDays, dayLabel, dayOf, minutesOf } from "./tz.js";
 import { parseQuick } from "./quickadd.js";

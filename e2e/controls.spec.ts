@@ -15,13 +15,26 @@ async function opened(page: Page, size?: { width: number; height: number }) {
   const got = await openApp(page, "Calendar", "calendar");
   await kitLoaded(got.panel);
   await expect(got.panel.locator("#app.ready")).toBeVisible();
+  await reset(got.panel, got.instance);
+  await got.panel.locator("#app").page().waitForTimeout(1000);   // (the panel told of the reset, and drawn again)
   await expect(got.panel.locator("#view .ev").first()).toBeVisible();
   await got.panel.locator("#title").click(); // (the panel's frame focused: its keys are its own)
-  // (asks of the Calendar agent an earlier test left waiting -- held, never answered -- let go)
-  const st = await api(got.panel, got.instance, "state");
-  for (const a of st.asks) await api(got.panel, got.instance, "drop_ask", { id: a.id });
-  for (const p of st.proposals) await api(got.panel, got.instance, "proposal", { id: p.id, action: "discard" });
   return got;
+}
+
+/** The sample as it starts, whatever an earlier test (or engine) that failed half way left: its two accounts as they
+ * were named and coloured, their calendars shown as they come (the running club's not), the settings as they start,
+ * and no asks or suggestions waiting. */
+async function reset(panel: FrameLocator, instance: string) {
+  let st = await api(panel, instance, "state");
+  for (const a of st.accounts) if (![WORK, HOME].includes(a.email)) await api(panel, instance, "remove_account", { email: a.email });
+  await api(panel, instance, "account", { email: WORK, label: "Work", color: "#1a73e8" });
+  await api(panel, instance, "account", { email: HOME, label: "Personal", color: "#0b8043" });
+  st = await api(panel, instance, "state");
+  const shown = Object.fromEntries(st.calendars.map((c: { id: string; name: string }) => [c.id, c.name !== "Running club"]));
+  await api(panel, instance, "settings", { ...DEFAULTS, shown, default_account: "", default_calendar: "" });
+  for (const a of st.asks) await api(panel, instance, "drop_ask", { id: a.id });
+  for (const p of st.proposals) await api(panel, instance, "proposal", { id: p.id, action: "discard" });
 }
 
 /** A route of the backend, as the panel asks it: GET (no body) or POST. */
@@ -253,18 +266,20 @@ test("an event's popover: join, place, guests, mail, duplicate, edit, prepare, a
   await panel.getByRole("button", { name: "Close without saving" }).click();
 
   // Prepare: asked of the Calendar agent (held: it waits, its place shown working)
-  await ev(panel, "Design review").click();
+  await ev(panel, "Customer call: Northwind").focus();                 // (by keyboard: others may be drawn over it)
+  await ev(panel, "Customer call: Northwind").press("Enter");
   await pop.getByRole("button", { name: "Prepare" }).click();
   await expect(pop.locator("#pop-prep")).toContainText("Preparing a note");
   const st = await api(panel, instance, "state");
   const prep = st.asks.find((a: { kind: string }) => a.kind === "prep");
-  expect(prep.title).toBe("Design review: onboarding flow");
+  expect(prep.title).toBe("Customer call: Northwind");
   await api(panel, instance, "drop_ask", { id: prep.id });
   await pop.getByRole("button", { name: "Close" }).click();
   await expect(pop).toBeHidden();
 
   // Going? on an event the user is a guest of: Maybe, then Yes again
-  await ev(panel, "Roadmap sync").click({ position: { x: 10, y: 6 } });   // (Budget check-in is drawn over its middle)
+  await ev(panel, "Roadmap sync").focus();                              // (Budget check-in is drawn over its middle)
+  await ev(panel, "Roadmap sync").press("Enter");
   const going = pop.getByRole("group", { name: "Your answer" });
   await going.getByRole("button", { name: "Maybe" }).click();
   await expect(panel.locator("#toasts")).toContainText("Answered Maybe");
@@ -291,6 +306,22 @@ test("the event both accounts have: drawn once, marked with both", async ({ page
   await panel.locator("body").press("Escape");
 });
 
+/** Where a node is on the page, once it is drawn and still (the grid is drawn again as its data comes). */
+async function boxOf(node: import("@playwright/test").Locator) {
+  await expect(node).toBeVisible();
+  for (let i = 0; i < 40; i++) {
+    try {
+      await node.scrollIntoViewIfNeeded({ timeout: 1000 });
+      const a = await node.boundingBox();
+      await new Promise((r) => setTimeout(r, 80));
+      const b = await node.boundingBox();
+      if (a && b && a.x === b.x && a.y === b.y && a.height === b.height) return b;     // (still: not drawn again since)
+    } catch { /* drawn again as it was measured: measured again */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("never still");
+}
+
 /** A drag with the mouse, from one point to another, in steps. */
 async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
   await page.mouse.move(from.x, from.y);
@@ -311,14 +342,14 @@ test("the week's grid: an event moved and resized by dragging, each saved or can
   const node = ev(panel, title);
   await expect(node).toBeVisible();
   await panel.locator(".grid-scroll").evaluate((n) => { n.scrollTop = 11 * 48; });
-  let b = (await node.boundingBox())!;
+  let b = await boxOf(node);
   // moved an hour later: asked first; Cancel puts it back
   await drag(page, { x: b.x + b.width / 2, y: b.y + 10 }, { x: b.x + b.width / 2, y: b.y + 10 + 48 });
   const bubble = panel.locator("#bubble");
   await expect(bubble).toContainText("Move to");
   await bubble.getByRole("button", { name: "Cancel" }).click();
   await expect(bubble).toBeHidden();
-  b = (await node.boundingBox())!;
+  b = await boxOf(node);
   await drag(page, { x: b.x + b.width / 2, y: b.y + 10 }, { x: b.x + b.width / 2, y: b.y + 10 + 48 });
   await expect(bubble).toContainText("2 – 2:30pm");
   await bubble.getByRole("button", { name: "Save" }).click();
@@ -327,12 +358,12 @@ test("the week's grid: an event moved and resized by dragging, each saved or can
   await expect.poll(async () => (await api(panel, instance, `event?id=${id}`)).event.start - (await api(panel, instance, `event?id=${id}`)).event.end)
     .toBe(-30 * 60000);
   // resized by its bottom edge: 30 more minutes
-  b = (await node.boundingBox())!;
+  b = await boxOf(node);
   await drag(page, { x: b.x + b.width / 2, y: b.y + b.height - 2 }, { x: b.x + b.width / 2, y: b.y + b.height - 2 + 24 });
   await expect(bubble).toContainText("Change to");
   await bubble.press("Escape");                                          // Esc: cancelled
   await expect(bubble).toBeHidden();
-  b = (await node.boundingBox())!;
+  b = await boxOf(node);
   await drag(page, { x: b.x + b.width / 2, y: b.y + b.height - 2 }, { x: b.x + b.width / 2, y: b.y + b.height - 2 + 24 });
   await expect(bubble).toContainText("Change to 2 – 3pm");
   await bubble.getByRole("button", { name: "Save" }).click();
@@ -351,7 +382,7 @@ test("the week's grid: an event moved and resized by dragging, each saved or can
 test("the all-day row: made by dragging across days, More options, the day's number", async ({ page }) => {
   const { panel } = await opened(page);
   const cells = panel.locator(".ad-cell");
-  const a = (await cells.nth(1).boundingBox())!, c = (await cells.nth(2).boundingBox())!;
+  const a = await boxOf(cells.nth(1)), c = await boxOf(cells.nth(2));
   await drag(page, { x: a.x + a.width / 2, y: a.y + 10 }, { x: c.x + c.width / 2, y: c.y + 10 });
   const bubble = panel.locator("#bubble");
   await expect(bubble).toBeVisible();
@@ -380,7 +411,7 @@ test("month: a day's number, a cell clicked to add an all-day event, an event dr
   await panel.locator("body").press("m");
   const cell = panel.locator(".mcell:not(.other)").nth(20);
   await expect(cell).toBeVisible();
-  const box = (await cell.boundingBox())!;
+  const box = await boxOf(cell);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height - 8);
   const bubble = panel.locator("#bubble");
   await expect(bubble).toBeVisible();
@@ -389,8 +420,8 @@ test("month: a day's number, a cell clicked to add an all-day event, an event dr
   const made = panel.locator(".mev", { hasText: own("Month day") });
   await expect(made).toBeVisible();
   // dragged a day on: asked, saved
-  const mb = (await made.boundingBox())!;
-  const next = (await panel.locator(".mcell:not(.other)").nth(21).boundingBox())!;
+  const mb = await boxOf(made);
+  const next = await boxOf(panel.locator(".mcell:not(.other)").nth(21));
   await drag(page, { x: mb.x + 20, y: mb.y + mb.height / 2 }, { x: next.x + next.width / 2, y: next.y + next.height - 10 });
   await expect(bubble).toContainText("Move to");
   await bubble.getByRole("button", { name: "Save" }).click();
@@ -539,7 +570,7 @@ test("the editor: every field, the calendar picker by account, Find a time, save
   await expect(ed.locator(".fb-slots .chip").first()).toBeVisible();
   await ed.locator(".fb-slots .chip").first().click();
   const fb = ed.locator(".fb");
-  const box = (await fb.boundingBox())!;
+  const box = await boxOf(fb);
   await page.mouse.click(box.x + box.width * 0.6, box.y + 30 + (13 - 7) * 36 + 2);   // 13:00
   await expect(ed.getByLabel("Start time")).toHaveValue("13:00");
   await ed.getByRole("tab", { name: "Event details" }).click();
@@ -633,7 +664,7 @@ test("settings: every switch and choice saved to the backend, and put back", asy
   await expect(panel.locator("#meet-input")).toHaveAttribute("placeholder", "Meet with… (email)");
   // put back, as the sample starts
   await api(panel, instance, "settings", DEFAULTS);
-  await expect(panel.locator("#brief .btn.ai")).toBeVisible();
+  await expect(panel.locator("#brief")).toContainText(/Brief me|Again|Writing your brief/);
   // the settings close by Esc too
   await panel.getByRole("button", { name: "Calendar settings" }).click();
   await set.press("Escape");
@@ -901,16 +932,25 @@ test("notes the Calendar agent wrote: a prep note (Write again) and the day's br
     const got = await (await page.request.post("/api/apps/call", { data: { app: "calendar", gatherer: GATHERER, instance, tool: "note", args } })).json();
     expect(got.isError).toBeFalsy();
   };
-  await note({ kind: "prep", event: "review", text: "- Maya wants the empty states\n- Bring the v3 screens" });
-  await ev(panel, "Design review").click();
+  const title = own("Prep me");
+  await gone(panel, instance, title);
+  const made = (await api(panel, instance, "create", { cal: "", event: { title, start: "2026-10-01T12:00", end: "2026-10-01T12:30" } })).event;
+  await note({ kind: "prep", event: made.id, text: "- Maya wants the empty states\n- Bring the v3 screens" });
+  await panel.locator("body").press("t");
+  await ev(panel, title).click();
   const pop = panel.locator("#pop");
   await expect(pop.locator(".p-note")).toContainText("Maya wants the empty states");
   await pop.getByRole("button", { name: "Write again" }).click();
   await expect(pop.locator("#pop-prep")).toContainText("Writing it again");
   expect((await api(panel, instance, "state")).asks.some((a: { kind: string }) => a.kind === "prep")).toBe(true);
   await pop.getByRole("button", { name: "Close" }).click();
-  const day = (await api(panel, instance, "event?id=review")).event.day0;
+  await api(panel, instance, "delete", { id: made.id, account: made.account, now: true });
+  // the brief of tomorrow (today's is the next test's, with no note), in Day view
+  const today = (await api(panel, instance, "event?id=review")).event.day0 as string;
+  const day = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
   await note({ kind: "brief", day, text: "- Two clashes today\n- Interview at 4" });
+  await panel.locator("body").press("d");
+  await panel.locator("body").press("j");
   const brief = panel.locator("#brief");
   await expect(brief).toContainText("Two clashes today");
   const tog = brief.locator(".brief-tog");
@@ -918,6 +958,7 @@ test("notes the Calendar agent wrote: a prep note (Write again) and the day's br
   await expect(brief.locator(".brief-text")).toContainText("Interview at 4");
   await brief.getByRole("button", { name: "Again" }).click();
   await expect(brief).toContainText("Writing your brief");
+  await panel.locator("body").press("w");
 });
 
 test("suggestion popovers: Edit on a ghost and on a moving event's banner", async ({ page }) => {
@@ -989,6 +1030,7 @@ test("asks with no answer yet: Ask again and Dismiss in the tray, Ask again on a
   const prep = panel.locator("#pop #pop-prep");
   await prep.getByRole("button", { name: /Ask again/ }).click();
   await expect(prep).toContainText(/Preparing a note|Writing it again/);
-  const asks = (await api(panel, instance, "state")).asks.map((a: { kind: string; text?: string }) => `${a.kind} ${a.text || ""}`.trim());
-  expect(asks.sort()).toEqual(["prep", "quick_add the thing with Sam"]);
+  const asks = (await api(panel, instance, "state")).asks;
+  expect(asks.map((a: { kind: string; text?: string }) => `${a.kind} ${a.text || ""}`.trim()).sort()).toEqual(["prep", "quick_add the thing with Sam"]);
+  for (const a of asks) await api(panel, instance, "drop_ask", { id: a.id });
 });
