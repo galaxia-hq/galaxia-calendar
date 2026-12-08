@@ -16,6 +16,12 @@ calendar and calendar list; g.saved(email=OTHER), g.consent(url, email=OTHER), g
 g.expire_tokens(OTHER) act on one. An access token is its account's: the calendar list and settings are that
 account's. Events are kept by calendar id, as Google keeps calendars: an invitation to two accounts is a copy in each
 one's primary calendar, by the same id (g.invite).
+
+Run on its own, for the browser tests of signing in (`python tests/fake_google.py --port N`, playwright.config.ts):
+two accounts with a few events, and Google's consent page played -- /o/oauth2/auth sends the browser straight back
+to the app's listener with a code, as the account its login_hint names, else as the one /_fake/as chose -- plus
+what a test turns: POST /_fake/as?email=, /_fake/revoke?email=, /_fake/offline?on=1|0, /_fake/hold?on=1|0 (the
+consent page then waits, as a user who hasn't chosen yet), and GET /_fake/client (the client's JSON).
 """
 import copy
 import json
@@ -67,12 +73,14 @@ class FakeGoogle:
                 pass
 
             def _go(self, method):
-                if g.offline:
+                u = urlparse(self.path)
+                if g.offline and not u.path.startswith("/_fake/"):
                     self.connection.close()
                     return
                 n = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(n) if n else b""
-                u = urlparse(self.path)
+                if u.path.startswith("/_fake/") or u.path == "/o/oauth2/auth":
+                    return g.play(self, method, u.path, parse_qs(u.query))
                 status, body = g.handle(method, u.path, parse_qs(u.query), raw, self.headers)
                 data = json.dumps(body).encode() if body is not None else b""
                 self.send_response(status)
@@ -94,10 +102,52 @@ class FakeGoogle:
             def do_DELETE(self):
                 self._go("DELETE")
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), H)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return self
+
+    # -- played for the browser tests (module doc)
+
+    port = 0
+    consent_as = ME
+    hold = False
+
+    def play(self, h, method, path, q):
+        def reply(status, body=b"", kind="text/plain", where=None):
+            h.send_response(status)
+            if where:
+                h.send_header("Location", where)
+            h.send_header("Content-Type", kind)
+            h.send_header("Content-Length", str(len(body)))
+            h.end_headers()
+            h.wfile.write(body)
+        one = lambda k: (q.get(k) or [""])[0]  # noqa: E731
+        if path == "/o/oauth2/auth":
+            if self.hold:
+                return reply(200, b"<!doctype html><title>Sign in</title><p>Choose an account (held by the test)", "text/html")
+            who = one("login_hint") if one("login_hint") in self.lists else self.consent_as
+            code = "code-" + secrets.token_hex(4)
+            self.codes[code] = one("code_challenge")
+            self.code_owner[code] = who
+            sep = "&" if "?" in one("redirect_uri") else "?"
+            return reply(302, where=f"{one('redirect_uri')}{sep}code={code}&state={one('state')}"
+                                    f"&scope=https://www.googleapis.com/auth/calendar")
+        if path == "/_fake/client":
+            return reply(200, json.dumps(self.client()).encode(), "application/json")
+        if method != "POST":
+            return reply(404)
+        if path == "/_fake/as":
+            self.consent_as = one("email") or ME
+        elif path == "/_fake/revoke":
+            self.revoke(one("email") or None)
+        elif path == "/_fake/offline":
+            self.offline = one("on") == "1"
+        elif path == "/_fake/hold":
+            self.hold = one("on") == "1"
+        else:
+            return reply(404)
+        return reply(200, b"ok")
 
     def stop(self):
         if self.server:
@@ -322,3 +372,33 @@ class FakeGoogle:
                 self._bump(e)
                 return 204, None
         return 404, {"error": {"message": f"no route {method} {'/'.join(p)}"}}
+
+
+def _seeded(port: int) -> "FakeGoogle":
+    """The fake the browser tests sign in to: two accounts, a few events around today in each."""
+    from datetime import datetime, timedelta, timezone
+    g = FakeGoogle()
+    g.port = port
+    g.add_account(OTHER, "Dana at home")
+    try:                                    # the browser tests' clock (the platform's, held), else now
+        from galaxia.testing.home import NOW
+        now = datetime.fromtimestamp(NOW, timezone.utc).replace(minute=0, second=0, microsecond=0)
+    except ImportError:
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    def at(hours):
+        return {"dateTime": (now + timedelta(hours=hours)).isoformat()}
+    g.add(ME, {"id": "plan", "summary": "Planning", "start": at(2), "end": at(3), "organizer": {"email": ME, "self": True}})
+    g.add(TEAM, {"id": "sync", "summary": "Team sync", "start": at(26), "end": at(27)})
+    g.add(OTHER, {"id": "piano", "summary": "Piano lesson", "start": at(4), "end": at(5),
+                  "organizer": {"email": OTHER, "self": True}})
+    return g
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="a fake Google for the browser tests (module doc)")
+    ap.add_argument("--port", type=int, required=True)
+    g = _seeded(ap.parse_args().port).start()
+    print(f"fake Google on {g.origin}", flush=True)
+    threading.Event().wait()

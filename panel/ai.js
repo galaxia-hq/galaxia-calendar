@@ -65,6 +65,8 @@ export async function findTimeAI(words) {
 
 export async function prepare(o) {
   try {
+    for (const a of S.asks.filter((x) => x.kind === "prep" && x.event === o.id && x.stale))   // (asked before, no answer)
+      await post("drop_ask", { id: a.id }).catch(() => {});
     await post("ask", { kind: "prep", event: o.id });
     await A.loadState();
     A.refreshPop();
@@ -129,7 +131,7 @@ export function drawTray() {
     }
   }
   for (const [key, list] of groups) {
-    const a = S.asks.find((x) => x.id === key);
+    const a = S.asks.find((x) => x.id === key) || (list[0].ask_kind ? { id: key, kind: list[0].ask_kind, text: list[0].ask_text } : null);
     const slots = list.length > 1 || (a && a.kind === "find_time");
     if (slots) {
       cards.push(el("div", { class: "card" }, el("div", { class: "card-k" }, mark(16), list[0].by || "An agent"),
@@ -250,6 +252,16 @@ export function drawBrief() {
   A.reflow();
 }
 
+/** "Brief me" for today (B, the palette): today shown in Day or Week, the brief asked of the agent and unfolded. */
+export async function briefToday() {
+  if (!S.settings.ai_brief) { toast("The daily brief is off in Calendar's settings"); return; }
+  const v = eff();
+  await A.go(today(), v === "month" || v === "schedule" ? "day" : null);
+  keep.set("brief-folded:facts", false);
+  keep.set("brief-folded:note", false);
+  await askBrief(today());
+}
+
 async function askBrief(d) {
   try {
     await post("ask", { kind: "brief", day: d });
@@ -289,4 +301,4 @@ function minutesLabel(ms) {
   return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
 }
 
-Object.assign(A, { quickAdd, quickBubble, findTimeAI, prepare, settle, editProposal, drawTray, loadBrief, drawBrief, drawCompact });
+Object.assign(A, { quickAdd, quickBubble, findTimeAI, prepare, settle, editProposal, drawTray, loadBrief, drawBrief, drawCompact, briefToday });

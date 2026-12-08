@@ -78,6 +78,22 @@ export function icon(name, cls) {
   return s;
 }
 
+/** `box` drawn again by `draw()` with the keyboard's focus kept: the control focused before (by its data-k, else its
+ * place among the box's controls) focused again after, so a change made by keyboard doesn't drop the focus. */
+export function keepFocus(box, draw) {
+  const was = document.activeElement;
+  let key = null, at_ = -1;
+  if (was && box.contains(was) && was !== box) {
+    key = was.dataset ? was.dataset.k || null : null;
+    at_ = [...box.querySelectorAll(FOCUSABLE)].indexOf(was);
+  }
+  draw();
+  if (key === null && at_ < 0) return;
+  const back = (key !== null && box.querySelector(`[data-k="${CSS.escape(key)}"]`)) || box.querySelectorAll(FOCUSABLE)[at_];
+  if (back && back !== document.activeElement) back.focus({ preventScroll: true });
+}
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
+
 /** A short message at the bottom, said by screen readers (aria-live), with an action such as Undo. */
 export function toast(text, action, fn, ms = 6000) {
   const box = $("toasts");

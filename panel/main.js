@@ -17,10 +17,12 @@ S.view = keep.get("view", "week");
 
 // -- what the panel loads
 
-let loading = 0;
+let loading = 0, stating = 0;
 export async function loadState() {
+  const mine = ++stating;
   try {
     const st = await get("state");
+    if (mine !== stating) return;                     // (a later one asked: its answer, not this older one, is drawn)
     S.setup = st.setup;
     S.settings = st.settings;
     S.accounts = st.accounts || [];
@@ -41,9 +43,20 @@ export async function loadState() {
     A.drawBrief();
     A.drawSettings();
     drawBar();
+    staleLater();
   } catch (err) {
     failed(err, "Couldn't reach Calendar's backend");
   }
+}
+
+/** An ask of the Calendar agent still working shows "No answer yet" once its time is up, though nothing else told the
+ * panel: the state read again then, so nothing stays "working" for ever. */
+let staleTimer = 0;
+function staleLater() {
+  clearTimeout(staleTimer);
+  const due = S.asks.filter((a) => a.status === "waiting" && !a.stale && a.stale_at).map((a) => a.stale_at * 1000 - now());
+  if (!due.length) return;
+  staleTimer = setTimeout(() => loadState().then(() => { render(); A.refreshPop(); A.loadBrief(); }), Math.max(1000, Math.min(...due) + 500));
 }
 
 export async function load() {
@@ -273,7 +286,7 @@ document.addEventListener("keydown", (e) => {
     n: () => go(step(1)), p: () => go(step(-1)),
     c: () => A.openEditor({ fresh: { day: S.date } }), e: editSelected, Delete: deleteSelected, Backspace: deleteSelected,
     "/": openSearch, q: focusQuick, f: () => A.openEditor({ fresh: { day: S.date, tab: "find" } }),
-    "?": openPalette,
+    b: () => A.briefToday(), "?": openPalette,
   };
   const fn = keys[k.length === 1 ? k.toLowerCase() : k];
   if (!fn) return;

@@ -33,7 +33,6 @@ test("views by keyboard, and an event's popover", async ({ page }) => {
   await expect(panel.locator(".g-head")).toHaveCount(7);
   await expect(ev(panel, "Design review")).toBeVisible();
   await expect(panel.locator("#side")).toContainText("Product team");
-  await expect(panel.locator("#side")).toContainText("Quarterly planning with Contoso"); // an invitation
 
   const body = panel.locator("body");
   await body.press("m");

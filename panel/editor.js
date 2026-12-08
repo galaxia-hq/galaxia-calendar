@@ -158,7 +158,12 @@ function drawCustom() {
   const r = parseRule(E.rrule);
   const st = { freq: r.freq, interval: r.interval, byday: r.byday, ends: r.count ? "after" : r.until ? "on" : "never",
     until: r.until || addDays(E.day0, 90), count: r.count || 10 };
-  const upd = () => { E.rrule = buildRule(st); draw(); };
+  const startDay = new Date(`${E.day0}T00:00:00Z`).getUTCDay();
+  const upd = () => {
+    if (st.freq === "WEEKLY" && !st.byday.length) st.byday = [startDay];     // (weekly again: on the event's day)
+    E.rrule = buildRule(st);
+    draw();
+  };
   const names = ["S", "M", "T", "W", "T", "F", "S"];
   const full = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   return el("div", { class: "e-custom", role: "group", "aria-label": "Custom repeat" },

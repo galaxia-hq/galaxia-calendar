@@ -2,7 +2,7 @@
 // month, invitations, finding a time with someone, the calendars with their colours, grouped by account), the
 // command palette, the settings (the accounts among them), the setup screen (signing in with the user's own Google
 // OAuth client) and the connection's banner, which names an account that can't sync while the others do.
-import { A, S, $, el, failed, icon, keep, multi, narrow, post, richText, toast, today } from "./state.js";
+import { A, S, $, el, failed, icon, keep, keepFocus, multi, narrow, post, richText, toast, today } from "./state.js";
 import { addDays, addMonths, dayLabel, monthGrid, startOfMonth } from "./tz.js";
 import { eff, title as viewTitle } from "./grid.js";
 import { whenText } from "./pop.js";
@@ -59,6 +59,10 @@ export function drawSide() {
   const box = $("side");
   if (!sideOpen()) { box.hidden = true; return; }
   box.hidden = false;
+  keepFocus(box, () => drawSideIn(box));
+}
+
+function drawSideIn(box) {
   const create = el("button", { type: "button", class: "create", onclick: () => A.openEditor({ fresh: { day: S.date } }), title: "Create (c)" },
     el("span", { class: "create-plus" }, icon("plus")), "Create");
   const parts = [create, miniMonth()];
@@ -97,7 +101,7 @@ function accountGroups() {
     const folded = keep.get(`fold:${a.email}`, false);
     const id = `acct-${a.email.replace(/[^a-z0-9]/gi, "-")}`;
     const trouble = a.status !== "connected" && a.status !== "connecting";
-    const head = el("button", { type: "button", class: "acct-head", "aria-expanded": String(!folded), "aria-controls": id,
+    const head = el("button", { type: "button", class: "acct-head", "aria-expanded": String(!folded), "aria-controls": id, "data-k": `acct:${a.email}`,
       title: a.email, onclick: () => { keep.set(`fold:${a.email}`, !folded); drawSide(); } },
     el("span", { class: "acct-caret", "aria-hidden": "true" }, icon("caret")),
     el("span", { class: "acct-dot", style: `--c:${a.color}`, "aria-hidden": "true" }),
@@ -115,7 +119,7 @@ const STATE_WORDS = { offline: "Offline", expired: "Sign in again", error: "Can'
 
 function calRow(c) {
   return el("label", { class: "calrow", style: `--c:${c.color}` },
-    el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
+    el("input", { type: "checkbox", checked: c.shown, "data-k": `cal:${c.id}`, onchange: (e) => setShown(c, e.target.checked) }),
     el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")),
     el("span", { class: "cal-name" }, c.name), !c.writable ? el("span", { class: "cal-ro", title: "Read only", "aria-label": "Read only" }, icon("lock")) : null);
 }
@@ -172,12 +176,25 @@ export function commands() {
     ["Delete the selected event", "⌫", () => A.deleteSelected()],
     ["Search events", "/", () => A.openSearch()],
     ["Find a time", "F", () => A.openEditor({ fresh: { day: S.date, tab: "find" } })],
-    ["Brief me on today", "B", () => A.go(today(), S.view === "month" || S.view === "schedule" ? "day" : null).then(() => $("brief").querySelector(".btn.ai")?.click())],
+    ["Brief me on today", "B", () => A.briefToday()],
     ["Show or hide the calendars", "", () => toggleSide()],
-    ["Sync now", "", () => post("sync").then(() => A.load())],
+    ["Sync now", "", () => syncNow()],
     ["Add an account", "", () => addAccount()],
     ["Settings", "", () => openSettings()],
   ];
+}
+
+/** Every account synced now, and said so (or why not). */
+async function syncNow() {
+  try {
+    const r = await post("sync");
+    const bad = (S.accounts || []).filter((a) => ["offline", "expired", "error"].includes(a.status));
+    toast(r.setup && r.setup.status === "connected" && !bad.length ? "Synced" : `Couldn't sync${bad.length ? `: ${bad.map((a) => a.label || a.email).join(", ")}` : ""}`);
+    await A.loadState();
+    await A.load();
+  } catch (err) {
+    failed(err, "Couldn't sync");
+  }
 }
 
 export function openPalette() {
@@ -235,6 +252,7 @@ async function set(k, v) {
   try {
     const r = await post("settings", { [k]: v });
     S.settings = r.settings;
+    if (k === "default_account" || k === "default_calendar") await A.loadState();   // (where new events go)
     A.renderAll();
   } catch (err) {
     failed(err, "Couldn't save that setting");
@@ -245,6 +263,10 @@ async function set(k, v) {
 export function drawSettings() {
   const box = $("settings");
   if (box.hidden) return;
+  keepFocus(box, () => drawSettingsIn(box));
+}
+
+function drawSettingsIn(box) {
   const s = S.settings;
   const tzs = (() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return [S.tz]; } })();
   const setup = S.setup || {};
@@ -272,7 +294,7 @@ export function drawSettings() {
     sec("Calendars shown", ...S.accounts.map((a) => el("div", { class: "set-acct" },
       el("div", { class: "p-strong set-acct-t" }, el("span", { class: "acct-dot", style: `--c:${a.color}`, "aria-hidden": "true" }), a.label || a.email),
       ...S.calendars.filter((c) => c.account === a.email).map((c) => el("label", { class: "calrow", style: `--c:${c.color}` },
-        el("input", { type: "checkbox", checked: c.shown, onchange: (e) => setShown(c, e.target.checked) }),
+        el("input", { type: "checkbox", checked: c.shown, "data-k": `cal:${c.id}`, onchange: (e) => setShown(c, e.target.checked) }),
         el("span", { class: "cal-box", "aria-hidden": "true" }, icon("check")), el("span", { class: "cal-name" }, c.name)))))),
     sec("View",
       line("Week starts on", sel("week_start", [[0, "Sunday"], [1, "Monday"], [6, "Saturday"]], "Week starts on", Number)),
@@ -409,9 +431,9 @@ export function drawBanner() {
   const bad = S.accounts.filter((a) => ["offline", "expired", "error"].includes(a.status));
   const who = (a) => (multi() ? `${a.label || a.email}: ` : "");
   const one = bad[0];
-  if (one && one.status === "offline") kids = [el("span", {}, `${who(one)}Offline · showing ${multi() ? "its" : "your"} calendar as of ${(one.last_sync && ago(one.last_sync)) || "the last sync"}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
+  if (one && one.status === "offline") kids = [el("span", {}, `${who(one)}Offline · showing ${multi() ? "its" : "your"} calendar as of ${(one.last_sync && ago(one.last_sync)) || "the last sync"}`), el("button", { type: "button", class: "link-btn", onclick: syncNow }, "Try again")];
   else if (one && one.status === "expired" && S.calendars.length) kids = [el("span", {}, multi() ? `${who(one)}the Google sign-in expired. Its calendars can't sync until you sign in again.` : "Your Google sign-in expired. Calendar can't sync until you sign in again."), el("button", { type: "button", class: "btn primary sm", onclick: () => signInAgain(one.email) }, "Sign in again")];
-  else if (one && one.status === "error") kids = [el("span", {}, `${who(one)}Can't sync: ${one.error}`), el("button", { type: "button", class: "link-btn", onclick: () => post("sync").then(A.loadState) }, "Try again")];
+  else if (one && one.status === "error") kids = [el("span", {}, `${who(one)}Can't sync: ${one.error}`), el("button", { type: "button", class: "link-btn", onclick: syncNow }, "Try again")];
   else if (s.signing && S.calendars.length) kids = [el("span", {}, "Finish signing in to Google in your browser…"), el("button", { type: "button", class: "link-btn", onclick: cancelSignIn }, "Cancel")];
   if (kids && bad.length > 1) kids.splice(1, 0, el("span", { class: "p-sub" }, `and ${bad.length - 1} more in settings`));
   box.className = `banner ${(one || {}).status || ""}`;

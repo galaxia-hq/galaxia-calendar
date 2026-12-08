@@ -402,7 +402,7 @@ function pressEvent(ev, node) {
 }
 
 function pressAllDay(ev) {
-  if (ev.button !== 0) return;
+  if (ev.button !== 0 || ev.target.closest("button")) return;            // ("N more": its own click)
   const evEl = ev.target.closest(".ev");
   const cells = [...ev.currentTarget.querySelectorAll(".ad-cell")];
   const cellAt = (x) => cells.find((c) => { const r = c.getBoundingClientRect(); return x >= r.left && x < r.right; }) || cells[x < cells[0].getBoundingClientRect().left ? 0 : cells.length - 1];

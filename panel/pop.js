@@ -1,6 +1,6 @@
 // An event's popover (its details and actions), an agent's proposal's popover, the quick "Save" bubble a drag or a
 // quick add asks, and the "This event / This and following / All events" question a series' change asks.
-import { A, S, $, accountName, accountOf, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, post, richText, toast } from "./state.js";
+import { A, S, $, accountName, accountOf, at, calendarOf, el, failed, get, hue, icon, initials, mark, multi, now, post, richText, toast } from "./state.js";
 import { addDays, dayLabel, dayOf, minutesOf, spanLabel, timeLabel } from "./tz.js";
 import { proposalOn } from "./grid.js";
 
@@ -173,15 +173,16 @@ export function openPop(o, anchor) {
 }
 
 function fillPrep(o, box) {
-  const waiting = S.asks.find((a) => a.kind === "prep" && a.event === o.id);
+  const waiting = S.asks.filter((a) => a.kind === "prep" && a.event === o.id).pop();     // (the latest)
   const draw = (note) => {
     if (note) {
       box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Prep note"),
         el("div", { class: "p-note" }, richText(note.text)),
-        S.settings.ai_prep ? el("button", { type: "button", class: "link-btn", onclick: () => A.prepare(o) }, "Write again") : null);
+        waiting && !waiting.stale ? el("div", { class: "row p-sub", role: "status" }, el("span", { class: "spin" }), "Writing it again…")
+          : S.settings.ai_prep ? el("button", { type: "button", class: "link-btn", onclick: () => A.prepare(o) }, waiting ? "No answer yet · Write again" : "Write again") : null);
     } else if (waiting && !waiting.stale) {
       box.replaceChildren(el("div", { class: "p-prep-head" }, mark(16), "Preparing a note…"), shimmer(3));
-    } else if (S.settings.ai_prep && o.end > Date.now() - 86400000) {
+    } else if (S.settings.ai_prep && o.end > now() - 86400000) {
       box.replaceChildren(el("button", { type: "button", class: "btn ai", onclick: () => A.prepare(o) }, mark(18),
         waiting ? "No answer yet · Ask again" : "Prepare"),
       el("span", { class: "p-sub" }, " A note on the guests, related mail and what to bring"));
@@ -247,8 +248,7 @@ export function openProposal(p, anchor) {
   closeBubble();
   S.pop = { id: `ghost:${p.id}` };
   const f = p.fields || {};
-  const ask = p.ask && S.asks.concat([]).find((a) => a.id === p.ask);
-  const slot = (ask && ask.kind === "find_time") || (p.ask && S.proposals.filter((q) => q.ask === p.ask).length > 1);
+  const slot = p.ask_kind === "find_time" || (p.ask && S.proposals.filter((q) => q.ask === p.ask).length > 1);
   box.replaceChildren(
     el("div", { class: "p-tools" }, el("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => closePop() }, icon("x"))),
     el("div", { class: "p-body" },

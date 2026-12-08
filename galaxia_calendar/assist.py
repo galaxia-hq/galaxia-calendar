@@ -27,6 +27,7 @@ AGENT_NAME = "Calendar"
 AGENTS_ENV = "GALAXIA_CALENDAR_AGENTS"
 VIEW_SETTLE = 2.0          # seconds a view stays open before the attached agents are told of it
 ASK_STALE = 300.0          # seconds an ask of its own agent shows as working before "no answer yet"
+STALE_ENV = "GALAXIA_CALENDAR_ASK_STALE"   # (tests only: those seconds, shorter)
 SEND_RETRY, SEND_TRIES = 60.0, 20
 NOTE_CHARS = 6000
 ACTIONS = ("create", "change", "delete", "rsvp")
@@ -493,9 +494,13 @@ class Assist:
 
     def asks_shown(self) -> List[dict]:
         now = time.time()
+        try:
+            stale = float(os.environ.get(STALE_ENV) or ASK_STALE)
+        except ValueError:
+            stale = ASK_STALE
         out = []
         for a in self.store.asks("waiting"):
-            out.append({**a, "stale": now - a["at"] > ASK_STALE})
+            out.append({**a, "stale": now - a["at"] > stale, "stale_at": a["at"] + stale})
         for a in self.store.asks("answered"):
             if a.get("reply") and now - a["at"] < 86400:
                 out.append({**a, "stale": False})
@@ -807,7 +812,9 @@ class Assist:
             ch = p.get("by_channel") or ""
             if ch and ch not in names:
                 names[ch] = AGENT_NAME if ch == self.own_channel() else self._agent_name(p)
-            out.append({**p, "by": names.get(ch, "An agent")})
+            a = self.store.ask(p["ask"]) if p.get("ask") else None
+            out.append({**p, "by": names.get(ch, "An agent"),
+                        **({"ask_kind": a.get("kind"), "ask_text": a.get("text") or ""} if a else {})})
         return out
 
     def _agent_name(self, p: dict) -> str:
