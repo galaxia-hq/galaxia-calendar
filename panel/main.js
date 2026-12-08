@@ -216,7 +216,7 @@ $("settings-btn").append(icon("gear"));
 $("quick-btn").append(icon("plus"));
 $("view-btn").append(icon("caret"));
 document.querySelector(".quick-icon").append(mark(16));
-document.querySelector(".brand-mark").append(icon("cal"));
+document.querySelector(".brand-mark").append(icon("logo"));
 $("menu-btn").onclick = toggleSide;
 $("today-btn").onclick = () => go(today());
 $("prev").onclick = () => go(step(-1));

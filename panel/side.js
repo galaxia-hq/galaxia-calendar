@@ -477,7 +477,7 @@ export function drawSetup() {
   box.hidden = false;
   if (s.provider !== "google") {                      // (the sample, every made-up account removed)
     box.replaceChildren(el("div", { class: "setup-in" },
-      el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("cal")),
+      el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("logo")),
       el("h2", {}, "No accounts"),
       el("p", {}, "This is the sample calendar. Add one of its made-up accounts to see it again."),
       el("div", { class: "row" }, el("button", { type: "button", class: "btn primary", onclick: addAccount }, "Add a sample account"))));
@@ -517,7 +517,7 @@ export function drawSetup() {
     if (f) { area.value = await f.text(); S.pasted = area.value; }
   });
   box.replaceChildren(el("div", { class: "setup-in" },
-    el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("cal")),
+    el("div", { class: "setup-mark", "aria-hidden": "true" }, icon("logo")),
     el("h2", {}, "Connect your Google Calendar"),
     el("p", {}, "Calendar talks to Google with an OAuth client of your own, so your calendar goes only between this computer and Google. Making one takes a few minutes, once."),
     el("ol", { class: "steps" }, ...STEPS.map(([t, href, sub]) => el("li", {},
