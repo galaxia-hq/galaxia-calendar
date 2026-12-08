@@ -264,8 +264,10 @@ export async function briefToday() {
 
 async function askBrief(d) {
   try {
-    await post("ask", { kind: "brief", day: d });
+    const got = await post("ask", { kind: "brief", day: d });
     await A.loadState();
+    // (nothing left of today: the backend briefs tomorrow, shown on its day)
+    if (got && got.ask && got.ask.day && got.ask.day !== d) { await A.go(got.ask.day, "day"); return; }
     drawBrief();
   } catch (err) {
     failed(err, "Couldn't ask for the brief");
