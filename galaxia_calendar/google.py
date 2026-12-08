@@ -14,7 +14,7 @@ from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 
-from galaxia_calendar.providers import AuthError, OfflineError, Provider, ProviderError, SyncReset
+from galaxia_calendar.providers import AuthError, NotShared, OfflineError, Provider, ProviderError, SyncReset
 from galaxia_calendar.times import UTC, ms
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
@@ -57,7 +57,9 @@ class Google(Provider):
 
     # -- the requests
 
-    def _call(self, method: str, path: str, params: Optional[dict] = None, body: Optional[dict] = None) -> dict:
+    def _call(self, method: str, path: str, params: Optional[dict] = None, body: Optional[dict] = None,
+              others: bool = False) -> dict:
+        """One request -> its JSON. `others`: a calendar of someone else's, its 403 and 404 NotShared."""
         url = path if path.startswith("http") else f"{self.base}/{path.lstrip('/')}"
         try:
             r = self.session.request(method, url, params=params, json=body, timeout=TIMEOUT)
@@ -73,6 +75,8 @@ class Google(Provider):
             raise AuthError("Google refused the sign-in: sign in again")
         if r.status_code == 410:
             raise SyncReset("sync token expired")
+        if others and r.status_code in (403, 404) and "insufficient" not in r.text.lower():
+            raise NotShared("not shared with this account")
         if r.status_code >= 400:
             raise ProviderError(_error_text(r))
         if r.status_code == 204 or not r.content:
@@ -131,9 +135,26 @@ class Google(Provider):
         return self._call("POST", f"calendars/{quote(cal, safe='')}/events/{quote(eid, safe='')}/move",
                           {"destination": to})
 
+    def read(self, cal: str, t0_ms: int, t1_ms: int) -> dict:
+        params = {"timeMin": _iso(t0_ms), "timeMax": _iso(t1_ms), "singleEvents": "true", "orderBy": "startTime",
+                  "maxResults": PAGE}
+        items, page = [], None
+        while True:
+            got = self._call("GET", f"calendars/{quote(cal, safe='')}/events",
+                             {**params, **({"pageToken": page} if page else {})}, others=True)
+            items += got.get("items") or []
+            page = got.get("nextPageToken")
+            if not page:
+                return {"access": got.get("accessRole") or "reader", "name": got.get("summary") or "", "events": items}
+
+    def subscribe(self, cal: str) -> dict:
+        return self._call("POST", "users/me/calendarList", body={"id": cal, "selected": True}, others=True)
+
+    def unsubscribe(self, cal: str) -> None:
+        self._call("DELETE", f"users/me/calendarList/{quote(cal, safe='')}", others=True)
+
     def freebusy(self, ids: List[str], t0_ms: int, t1_ms: int) -> Dict[str, dict]:
-        def iso(v: int) -> str:
-            return datetime.fromtimestamp(v / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso = _iso
         got = self._call("POST", "freeBusy", body={"timeMin": iso(t0_ms), "timeMax": iso(t1_ms),
                                                    "items": [{"id": i} for i in ids]})
         out = {}
@@ -149,6 +170,10 @@ class Google(Provider):
             self.session.close()
         except Exception:  # noqa: BLE001 - closing only
             pass
+
+
+def _iso(v: int) -> str:
+    return datetime.fromtimestamp(v / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _parse(s: str) -> datetime:

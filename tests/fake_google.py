@@ -17,6 +17,11 @@ g.expire_tokens(OTHER) act on one. An access token is its account's: the calenda
 account's. Events are kept by calendar id, as Google keeps calendars: an invitation to two accounts is a copy in each
 one's primary calendar, by the same id (g.invite).
 
+Other people's calendars, shared with the accounts more or less: g.share(address, name, role, events) with role reader
+(their events read with events.list, which says accessRole), freeBusyReader (events.list refused, 403; free/busy from
+g.busy) or none (events.list 404, free/busy notFound). calendarList insert (POST) adds one to an account's list,
+calendarList delete (DELETE) takes one off.
+
 Run on its own, for the browser tests of signing in (`python tests/fake_google.py --port N`, playwright.config.ts):
 two accounts with a few events, and Google's consent page played -- /o/oauth2/auth sends the browser straight back
 to the app's listener with a code, as the account its login_hint names, else as the one /_fake/as chose -- plus
@@ -52,6 +57,7 @@ class FakeGoogle:
         self.lists = {ME: self.calendars}    # account -> its calendar list
         self.zones = {ME: "America/New_York"}
         self.busy = {}                       # address -> [(start iso, end iso)]
+        self.shared = {}                     # someone else's calendar (their address) -> {name, role}
         self.tokens = {}                     # access token -> expires at
         self.owner = {}                      # access token -> its account
         self.refresh_tokens = {"rt-good"}
@@ -201,6 +207,19 @@ class FakeGoogle:
         for rt in [rt for rt, e in self.rt_owner.items() if email is None or e == email]:
             self.refresh_tokens.discard(rt)
 
+    def share(self, email, name, role, events=()):
+        """Someone else's calendar, shared with every account here as `role`: reader | freeBusyReader | none."""
+        with self.lock:
+            self.shared[email] = {"name": name, "role": role}
+            if role != "none":
+                self.events.setdefault(email, {})
+                for e in events:
+                    x = copy.deepcopy(e)
+                    x.setdefault("status", "confirmed")
+                    x.setdefault("organizer", {"email": email, "displayName": name})
+                    self.events[email][x["id"]] = self._bump(x)
+        return self
+
     def invite(self, cals, event):
         """One event in several calendars (an invitation to two accounts): a copy in each, by the same id."""
         with self.lock:
@@ -299,20 +318,46 @@ class FakeGoogle:
 
     def _api(self, method, p, q, body, who=ME):
         if p[:3] == ["users", "me", "calendarList"]:
-            return 200, {"items": copy.deepcopy(self.lists.get(who) or [])}
+            mine = self.lists.setdefault(who, [])
+            if method == "POST" and len(p) == 3:             # calendarList.insert: someone else's calendar added
+                cid = body.get("id") or ""
+                have = next((c for c in mine if c["id"] == cid), None)
+                if have is not None:
+                    return 200, copy.deepcopy(have)
+                s = self.shared.get(cid)
+                if s is None or s["role"] == "none":
+                    return 404, {"error": {"code": 404, "message": "Not Found"}}
+                entry = {"id": cid, "summary": cid, "accessRole": s["role"], "backgroundColor": "#9e69af",
+                         "foregroundColor": "#ffffff", "selected": bool(body.get("selected")),
+                         "timeZone": "America/New_York", "defaultReminders": []}
+                mine.append(entry)
+                return 200, copy.deepcopy(entry)
+            if method == "DELETE" and len(p) == 4:           # calendarList.delete
+                at = next((i for i, c in enumerate(mine) if c["id"] == p[3]), None)
+                if at is None:
+                    return 404, {"error": {"code": 404, "message": "Not Found"}}
+                if mine[at].get("primary"):
+                    return 400, {"error": {"code": 400, "message": "Cannot remove the primary calendar"}}
+                del mine[at]
+                return 204, None
+            return 200, {"items": copy.deepcopy(mine)}
         if p[:3] == ["users", "me", "settings"]:
             return 200, {"value": {"timezone": self.zones.get(who, "America/New_York"), "weekStart": "0"}.get(p[3], "")}
         if p == ["freeBusy"]:
             out = {}
             for item in body.get("items") or []:
                 i = item["id"]
-                if i not in self.busy and i not in self.events:
+                if (i not in self.busy and i not in self.events) or (self.shared.get(i) or {}).get("role") == "none":
                     out[i] = {"busy": [], "errors": [{"domain": "global", "reason": "notFound"}]}
                 else:
                     out[i] = {"busy": [{"start": s, "end": e} for s, e in self.busy.get(i, [])]}
             return 200, {"calendars": out}
         if p[0] == "calendars" and len(p) >= 3 and p[2] == "events":
             cal = p[1]
+            s = self.shared.get(cal)
+            if s is not None and s["role"] != "reader":      # someone's calendar not shared in full: 403 / 404
+                return (403, {"error": {"code": 403, "message": "Forbidden"}}) if s["role"] == "freeBusyReader" \
+                    else (404, {"error": {"code": 404, "message": "Not Found"}})
             if cal not in self.events:
                 return 404, {"error": {"code": 404, "message": "Not Found"}}
             evs = self.events[cal]
@@ -324,7 +369,11 @@ class FakeGoogle:
                     items = [self._out(e) for e in evs.values() if e.get("_v", 0) > int(token)]
                 else:
                     items = [self._out(e) for e in evs.values() if e.get("status") != "cancelled"]
-                return 200, {"items": items, "nextSyncToken": str(self.v)}
+                if s is not None and token is None and q.get("timeMax"):   # (someone's calendar read for a range)
+                    lo, hi = q["timeMin"][0], q["timeMax"][0]
+                    items = [e for e in items if _utc(e["end"]) > lo and _utc(e["start"]) < hi]
+                return 200, {"items": items, "nextSyncToken": str(self.v),
+                             "accessRole": s["role"] if s else "owner", "summary": cal}
             if len(p) == 3 and method == "POST":
                 e = copy.deepcopy(body)
                 e["id"] = "g" + uuid.uuid4().hex[:10]
@@ -372,6 +421,14 @@ class FakeGoogle:
                 self._bump(e)
                 return 204, None
         return 404, {"error": {"message": f"no route {method} {'/'.join(p)}"}}
+
+
+def _utc(when):
+    """An event's start or end -> its UTC time, as Google's timeMin / timeMax are written (compared as text)."""
+    from datetime import datetime, timezone
+    if "date" in when:
+        return when["date"] + "T00:00:00Z"
+    return datetime.fromisoformat(when["dateTime"].replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _seeded(port: int) -> "FakeGoogle":

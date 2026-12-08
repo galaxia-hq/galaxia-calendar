@@ -29,6 +29,11 @@ class SyncReset(ProviderError):
     """A sync token the service no longer takes (Google's 410): the calendar is fetched whole again."""
 
 
+class NotShared(ProviderError):
+    """Someone else's calendar the account can't read: not shared with it, or no such calendar (Google's 403, 404).
+    Its free/busy may still be shared."""
+
+
 class Provider:
     """What every provider gives (each method may raise a ProviderError)."""
     name = ""
@@ -65,6 +70,21 @@ class Provider:
     def freebusy(self, ids: List[str], t0_ms: int, t1_ms: int) -> Dict[str, dict]:
         """Busy times of people (their addresses) or calendars between two moments: {id: {busy: [[start_ms, end_ms]],
         error}} -- `error` when the service can't say (not shared, unknown)."""
+        raise NotImplementedError
+
+    def read(self, cal: str, t0_ms: int, t1_ms: int) -> dict:
+        """Someone else's calendar (a person's address, or a calendar's id) between two moments, its series expanded
+        into their occurrences: {access: owner | writer | reader | freeBusyReader, name, events: [Google's events]}.
+        NotShared: the account can't see its events."""
+        raise NotImplementedError
+
+    def subscribe(self, cal: str) -> dict:
+        """Someone else's calendar added to the account's calendar list (Google's "Other calendars") -> its
+        CalendarList entry. NotShared: nothing of it is shared with the account."""
+        raise NotImplementedError
+
+    def unsubscribe(self, cal: str) -> None:
+        """A calendar taken off the account's calendar list; nothing in it changes. NotShared: not in the list."""
         raise NotImplementedError
 
     def close(self) -> None:

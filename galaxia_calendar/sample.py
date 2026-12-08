@@ -2,7 +2,9 @@
 scratch platform and for its browser tests. Its people and places are invented (example.com and the like).
 
 Three made-up accounts (ACCOUNTS): work and personal, added when the app first starts, and a third the panel's "Add
-account" adds. Their events are placed around "now" when each is first made -- this week's meetings, a series with a
+account" adds. The work account has colleagues (COLLEAGUES) who share their calendars with it more or less: one full
+details, two free/busy only (one of them in its calendar list already), one nothing -- for "Search for people" and the
+busy blocks. Their events are placed around "now" when each is first made -- this week's meetings, a series with a
 changed occurrence, a conflict, a back-to-back stretch, an invitation waiting for an answer, all-day and multi-day
 events, a clash between work and personal, and a dinner both accounts have (the work account invited the personal
 one) -- and kept in the app's data folder (sample.json for work, sample-<name>.json for the others), so what the user
@@ -17,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from galaxia_calendar import recur
-from galaxia_calendar.providers import Provider, ProviderError, SyncReset
+from galaxia_calendar.providers import NotShared, Provider, ProviderError, SyncReset
 from galaxia_calendar.times import UTC, local_zone_name, moment, ms, zone
 
 FILE = "sample.json"
@@ -41,7 +43,23 @@ PEOPLE = {
     "ana.souza@example.com": "Ana Souza",
     "jordan.lee@northwind.example": "Jordan Lee",
     "theo.brandt@contoso.example": "Theo Brandt",
+    "nina.patel@example.com": "Nina Patel",
+    "omar.haddad@example.com": "Omar Haddad",
+    "lucia.ferraro@example.com": "Lucia Ferraro",
+    "kai.tanaka@example.com": "Kai Tanaka",
 }
+# the work account's colleagues: how much each shares of their calendar with it (Google's access role), as "Search
+# for people" finds them. Kai's calendar is in the work account's list already (free/busy only).
+NINA = "nina.patel@example.com"
+OMAR = "omar.haddad@example.com"
+LUCIA = "lucia.ferraro@example.com"
+KAI = "kai.tanaka@example.com"
+COLLEAGUES = {NINA: "reader", OMAR: "freeBusyReader", LUCIA: "none", KAI: "freeBusyReader"}
+# Nina's own week, which she shares in full: (weekday 0=Mon, start hour, end hour, title, place), every week
+NINA_WEEK = [(0, 10, 11, "Design crit", "Studio 2"), (1, 13, 14.5, "Customer interviews", ""),
+             (2, 9, 10, "Hiring panel", "Room 3A"), (2, 15, 16, "Roadmap workshop", "Room 4B, 3rd floor"),
+             (3, 11, 12, "Partner sync", ""), (3, 14, 15, "Writing time", ""), (4, 10, 11.5, "Sprint demo prep", "")]
+SUBSCRIBED_COLORS = ["#7986cb", "#e67c73", "#f4511e", "#009688", "#795548", "#9e69af"]
 TEAM = "team.product@group.example.com"
 PERSONAL = "personal.alex@group.example.com"   # (the work account's own "Personal" calendar, in samples made before)
 FAMILY = "family.rivera@group.example.com"
@@ -56,6 +74,8 @@ BUSY = {
     "priya.natarajan@example.com": [(d, 12, 13) for d in range(5)] + [(1, 15, 17)],
     "sam.okafor@example.com": [(2, 10, 12), (3, 14, 16)],
     "ana.souza@example.com": [(0, 9, 10), (4, 14, 17)],
+    OMAR: [(0, 9, 12), (1, 14, 16), (2, 10, 11), (2, 13, 15), (3, 9, 11), (3, 13, 17), (4, 9, 12)],
+    KAI: [(0, 13, 15), (1, 9, 11), (2, 11, 13), (3, 10, 11), (3, 15, 17), (4, 13, 14)],
 }
 
 
@@ -81,6 +101,7 @@ class Sample(Provider):
         except (OSError, ValueError):
             self.data = {ME: self._seed, HOME: self._seed_personal, STUDIO: self._seed_studio}[self.me]()
             self._save()
+        self._add_colleagues()
 
     # -- what it holds
 
@@ -242,10 +263,12 @@ class Sample(Provider):
         out = {}
         with self._lock:
             for who in ids:
-                if who not in PEOPLE and who not in self.data["events"] and who not in ACCOUNTS:
-                    out[who] = {"busy": [], "error": "not shared"}
+                if (who not in PEOPLE and who not in self.data["events"] and who not in ACCOUNTS) or \
+                        COLLEAGUES.get(who) == "none":
+                    out[who] = {"busy": [], "error": "not found" if who in COLLEAGUES else "not shared"}
                     continue
-                busy = []
+                busy = [[ms(s), ms(en)] for x in (self._colleague_week(who) if who == NINA else [])   # (her events)
+                        for _, s, en in recur.expand(x, t0, t1, tz)]
                 for cal, evs in self.data["events"].items():
                     for e in evs.values():
                         if e.get("status") == "cancelled" or e.get("transparency") == "transparent":
@@ -270,6 +293,108 @@ class Sample(Provider):
                 busy = sorted(b for b in busy if b[1] > t0_ms and b[0] < t1_ms)
                 out[who] = {"busy": busy, "error": ""}
         return out
+
+    def read(self, cal: str, t0_ms: int, t1_ms: int) -> dict:
+        """A colleague's calendar, if they share its details with this account (Nina, of the work account's)."""
+        if self.me != ME or COLLEAGUES.get(cal) != "reader":
+            raise NotShared("not shared with this account")
+        tz = zone(self.tz_name)
+        t0, t1 = datetime.fromtimestamp(t0_ms / 1000, UTC), datetime.fromtimestamp(t1_ms / 1000, UTC)
+        out = []
+        for series in self._colleague_week(cal):
+            for iid, s, en in recur.expand(series, t0, t1, tz):
+                e = {k: json.loads(json.dumps(v)) for k, v in series.items() if k != "recurrence"}
+                when = {"timeZone": series["start"]["timeZone"]}
+                e.update({"id": iid, "recurringEventId": series["id"], "start": {"dateTime": s.isoformat(), **when},
+                          "end": {"dateTime": en.isoformat(), **when},
+                          "originalStartTime": {"dateTime": s.isoformat(), **when}})
+                out.append(e)
+        out.sort(key=lambda e: e["start"]["dateTime"])
+        return {"access": "reader", "name": cal, "events": out}
+
+    def subscribe(self, cal: str) -> dict:
+        with self._lock:
+            have = next((c for c in self.data["calendars"] if c["id"] == cal), None)
+            if have is not None:
+                return dict(have)
+            role = COLLEAGUES.get(cal, "none") if self.me == ME else "none"
+            if role == "none":
+                raise NotShared("not shared with this account")
+            used = {c.get("backgroundColor") for c in self.data["calendars"]}
+            color = next((x for x in SUBSCRIBED_COLORS if x not in used), SUBSCRIBED_COLORS[0])
+            entry = self._cal(cal, cal, color, role)
+            self.data["calendars"].append(entry)
+            self.data["events"][cal] = {e["id"]: self._bump(json.loads(json.dumps(e)))
+                                        for e in self._colleague_week(cal)} if role == "reader" else {}
+            self.data["v"] += 1
+            self._save()
+            return dict(entry)
+
+    def unsubscribe(self, cal: str) -> None:
+        with self._lock:
+            i = next((i for i, c in enumerate(self.data["calendars"]) if c["id"] == cal), None)
+            if i is None:
+                raise NotShared("not in the calendar list")
+            if self.data["calendars"][i].get("primary"):
+                raise ProviderError("Google Calendar: the primary calendar can't be removed from the list")
+            del self.data["calendars"][i]
+            if cal in COLLEAGUES:
+                self.data["events"].pop(cal, None)
+            self.data["v"] += 1
+            self._save()
+
+    def _colleague_week(self, who: str) -> List[dict]:
+        """A colleague's repeating week as Google keeps series: Nina's events (each a weekly series, from a Monday long
+        before now), or the weekly busy times of the others."""
+        tz = zone(self.tz_name)
+        base = date(2025, 1, 6)
+
+        def at(day: date, h: float) -> dict:
+            hh, mm = int(h), int(round((h - int(h)) * 60))
+            return {"dateTime": datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz).isoformat(),
+                    "timeZone": self.tz_name}
+        if who not in COLLEAGUES:
+            return []
+        out = []
+        week = NINA_WEEK if who == NINA else [(wd, h0, h1, "Busy", "") for wd, h0, h1 in BUSY.get(who, [])]
+        for i, (wd, h0, h1, title, where) in enumerate(week):
+            d = base + timedelta(days=wd)
+            eid = f"{who.split('.')[0]}{i}"
+            e = {"kind": "calendar#event", "id": eid, "status": "confirmed", "summary": title,
+                 "start": at(d, h0), "end": at(d, h1), "recurrence": ["RRULE:FREQ=WEEKLY"],
+                 "organizer": {"email": who, "displayName": PEOPLE.get(who, "")},
+                 "creator": {"email": who}, "iCalUID": f"{eid}@example.com", "updated": "2026-01-01T00:00:00.000Z",
+                 "htmlLink": f"https://calendar.google.com/calendar/event?eid={eid}"}
+            if where:
+                e["location"] = where
+            out.append(e)
+        return out
+
+    def _add_colleagues(self) -> None:
+        """The work account's colleagues, added once (to a sample made before them too): Kai's free/busy calendar in
+        its list, and last week's meeting with them all, so "Search for people" suggests them."""
+        if self.me != ME or self.data.get("colleagues"):
+            return
+        with self._lock:
+            tz = zone(self.tz_name)
+            today, mon = self._days()
+            if not any(c["id"] == KAI for c in self.data["calendars"]):
+                self.data["calendars"].append(self._cal(KAI, "Kai Tanaka", SUBSCRIBED_COLORS[0], "freeBusyReader"))
+                self.data["events"][KAI] = {}                # (its events can't be read: none)
+            d = mon - timedelta(days=5)
+            at = lambda h: {"dateTime": datetime(d.year, d.month, d.day, h, tzinfo=tz).isoformat(),  # noqa: E731
+                            "timeZone": self.tz_name}
+            evs = self.data["events"].setdefault(ME, {})
+            if "crossteam" not in evs:
+                evs["crossteam"] = self._bump({
+                    "kind": "calendar#event", "id": "crossteam", "status": "confirmed", "summary": "Cross-team planning",
+                    "start": at(14), "end": at(15), "location": "Room 2A", "iCalUID": "crossteam@google.com",
+                    "organizer": {"email": ME, "self": True}, "creator": {"email": ME, "self": True},
+                    "reminders": {"useDefault": True},
+                    "htmlLink": "https://calendar.google.com/calendar/event?eid=crossteam",
+                    "attendees": [_att(ME, organizer=True)] + [_att(p) for p in (NINA, OMAR, LUCIA, KAI)]})
+            self.data["colleagues"] = 1
+            self._save()
 
     # -- the made-up calendar
 

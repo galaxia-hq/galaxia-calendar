@@ -131,6 +131,8 @@ class Assist:
     # -- changes made by others, told to agents; invitations and reminders, to the user
 
     def changed_by_others(self, a: Account, key: str, items: List[dict]) -> None:
+        if next((c["person"] for c in self.calendars(a.email) if c["id"] == key), False):
+            return                                          # a colleague's calendar the user keeps: not their news
         tz = self.tz()
         now = time.time()
         told = []
@@ -260,8 +262,11 @@ class Assist:
         tz = self.tz()
         occs = self.occurrences(from_ms(n - 5 * 60000, UTC), from_ms(n + 26 * 3600000, UTC))
         show = ["ag", "system"] if self.settings()["notify_system"] else ["ag"]
+        owned = self.owned(writable=True)                  # (a family or team calendar the user adds to: theirs too)
         for o in occs:
             if o["all_day"] or o["rsvp"] == "declined" or o["start"] < n - 60000:
+                continue
+            if not self.users_time(o, owned):              # someone else's event: not the user's to be reminded of
                 continue
             for m in sorted(self.reminder_minutes(o), reverse=True):
                 if not (o["start"] - m * 60000 <= n):
@@ -311,8 +316,12 @@ class Assist:
         stretches, meetings with no agenda or link, guests from outside."""
         tz = self.tz()
         t0, t1 = at_midnight(day, tz), at_midnight(day + timedelta(days=1), tz)
-        evs = [o for o in self.occurrences(t0, t1) if o["rsvp"] != "declined"]
-        timed = [o for o in evs if not o["all_day"] and o["transparency"] != "transparent"]
+        owned = self.owned()
+        cals = {x["id"]: x for x in self.calendars()}
+        evs = [o for o in self.occurrences(t0, t1) if o["rsvp"] != "declined" and not (
+            not self.users_time(o, owned) and all((cals.get(x["cal"]) or {}).get("person") for x in o["copies"]))]
+        mine = [o for o in evs if self.users_time(o, owned)]  # (facts about the user's own time only: not others')
+        timed = [o for o in mine if not o["all_day"] and o["transparency"] != "transparent"]
         facts = []
         for i, a in enumerate(timed):
             for b in timed[i + 1:]:
@@ -547,6 +556,8 @@ class Assist:
         if o["repeat"]:
             more.append(o["repeat"].lower())
         cal = next((c["name"] for c in self.calendars() if c["id"] == o["cal"]), "")
+        if not self.users_time(o):
+            more.append("someone else's calendar, not the user's time")
         if self.multi():
             more.append(f"calendar {cal} ({o['account']})" if cal else o["account"])
             if len(o.get("accounts") or []) > 1:
@@ -614,6 +625,9 @@ class Assist:
         tz = self.tz()
         if not self.live() and not self.store.calendars():
             raise Refused("Calendar isn't connected yet: ask the user to sign in with Google in the Calendar panel")
+        other = self.list_other(args)                       # (a person's calendar, or a free/busy-only one: people.py)
+        if other is not None:
+            return other
         now = datetime.fromtimestamp(time.time(), tz)
         q = str(args.get("query") or "").strip()
         limit = max(1, min(int(args.get("limit") or 60), 300))

@@ -25,6 +25,7 @@ create table if not exists proposals (id text primary key, status text, ask text
 create table if not exists notes (key text primary key, kind text, data text, at real);
 create table if not exists asks (id text primary key, kind text, status text, data text, at real, done real);
 create table if not exists marks (key text primary key, at real);
+create table if not exists peeks (key text primary key, at real, data text);
 """
 
 FAR_END = 2 ** 53        # a series with no end: its end_ms
@@ -317,3 +318,33 @@ class Store:
 
     def forget_marks(self, older_than: float) -> None:
         self._do("delete from marks where at < ?", (older_than,))
+
+    # -- peeks: what was last fetched of someone else's calendar, a day at a time (people.py): its busy times, or a
+    # person's events; key "<account>|<calendar or address>|<YYYY-MM-DD>"
+
+    def put_peeks(self, rows: Dict[str, dict], at: float) -> None:
+        with self._lock:
+            self.db.execute("begin")
+            try:
+                for key, data in rows.items():
+                    self.db.execute("insert or replace into peeks (key, at, data) values (?, ?, ?)",
+                                    (key, at, json.dumps(data)))
+                self.db.execute("commit")
+            except Exception:
+                self.db.execute("rollback")
+                raise
+
+    def peeks(self, keys: List[str]) -> Dict[str, tuple]:
+        """The days kept of `keys` -> {key: (when fetched, data)}."""
+        if not keys:
+            return {}
+        q = ",".join("?" * len(keys))
+        return {r[0]: (r[1], json.loads(r[2])) for r in self._all(f"select key, at, data from peeks where key in ({q})",
+                                                                 keys)}
+
+    def forget_peeks(self, prefix: str = "", older_than: Optional[float] = None) -> None:
+        """Peeks of a calendar or an account (`prefix`), or those fetched before `older_than`, let go."""
+        if older_than is not None:
+            self._do("delete from peeks where at < ?", (older_than,))
+        if prefix:
+            self._do("delete from peeks where substr(key, 1, ?) = ?", (len(prefix), prefix))

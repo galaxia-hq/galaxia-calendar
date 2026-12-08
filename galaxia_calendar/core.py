@@ -286,6 +286,7 @@ class Core:
                 self.connect(a)
         if self.live():
             self.sync(wait=False)
+            self.refresh_others()                            # (people.py: at most every few minutes)
         try:
             self.remind()
             self.brief_due()
@@ -665,7 +666,7 @@ class Core:
             since = ms(datetime.fromtimestamp(time.time(), UTC) - timedelta(days=HISTORY_DAYS))
             for c in cals:
                 if c.get("accessRole") == "freeBusyReader":
-                    continue
+                    continue                                 # (its events can't be read: its busy times, people.py)
                 key = ckey(a.email, c["id"])
                 token = self.store.sync_token(key)
                 try:
@@ -703,23 +704,36 @@ class Core:
     def changed_by_others(self, a: Account, key: str, items: List[dict]) -> None:
         """Hook: events changed outside the app (assist.py tells agents and notifies invitations)."""
 
+    def refresh_others(self) -> None:
+        """Hook: others' busy times fetched again for the range shown (people.py)."""
+
     # -- reading
 
     def calendars(self, account: Optional[str] = None) -> List[dict]:
-        """Every account's calendars (or one's), account by account."""
+        """Every account's calendars (or one's), account by account: whether each is the user's own (`own`), a
+        person's (`person`: a colleague's calendar, its id their address), shared as free/busy only (`busy_only`: its
+        busy times read by people.py), and can be taken off the account's list (`removable`: not the user's own)."""
         shown = self.settings()["shown"]
+        mine = self.mine()
+        names = self.store.get("names") or {}          # (people kept: their names, as met before)
         out = []
         for a in self.accts.values():
             if account and a.email != account:
                 continue
             for c in self.store.calendars(a.email):
                 key = c["_key"]
+                role = c.get("accessRole") or "reader"
+                person = person_cal(c["id"], mine)
+                name = c.get("summaryOverride") or c.get("summary") or c["id"]
                 out.append({"id": key, "cal_id": c["id"], "account": a.email,
-                            "name": c.get("summaryOverride") or c.get("summary") or c["id"],
+                            "name": names.get(name.lower(), name) if person else name,
                             "color": c.get("backgroundColor") or "#039be5", "fg": c.get("foregroundColor") or "#ffffff",
-                            "access": c.get("accessRole") or "reader", "primary": bool(c.get("primary")),
+                            "access": role, "primary": bool(c.get("primary")),
                             "shown": bool(shown.get(key, c.get("selected", True))),
-                            "writable": c.get("accessRole") in ("owner", "writer"),
+                            "writable": role in ("owner", "writer"),
+                            "own": role == "owner" and not person,          # (the user's time: own_time)
+                            "person": person, "busy_only": role == "freeBusyReader",
+                            "removable": not c.get("primary") and (role != "owner" or person),
                             "reminders": [r.get("minutes") for r in c.get("defaultReminders") or []
                                           if r.get("method") == "popup"]})
         return out
@@ -1310,7 +1324,8 @@ class Core:
         guest = [o for o in occs if any(a["self"] for a in o["attendees"])]
         if not guest:
             raise Refused("You aren't a guest of this event" + (f" in {self.said_account(account)}." if account else "."))
-        occ = min(guest, key=lambda o: (o["organizer"]["self"], o["rsvp"] != "needsAction", self.order(o["account"])))
+        occ = min(guest, key=lambda o: (o["organizer"]["self"], not o["writable"], o["rsvp"] != "needsAction",
+                                        self.order(o["account"])))   # (a colleague's copy, read only: last)
         cal = occ["cal"]
         target = occ["series"] if (occ["series"] and scope == "all") else (occ["id"] if occ["series"] else occ["event"])
         base = self.store.event(cal, target) or self.store.event(cal, occ["series"] or occ["event"]) or {}
@@ -1330,14 +1345,35 @@ class Core:
     def answered_invite(self, occ: dict) -> None:
         """Hook (assist.py): an invitation answered, its notification cleared."""
 
+    def owned(self, writable: bool = False, account: Optional[str] = None) -> set:
+        """The keys of the user's own calendars: those they own, a person's aside (a colleague may share theirs with
+        "manage" rights); `writable`: those they can add events to too (a family or team calendar)."""
+        return {c["id"] for c in self.calendars(account)
+                if (c["own"] or (writable and c["writable"] and not c["person"]))}
+
+    def users_time(self, o: dict, owned: Optional[set] = None, writable: bool = False) -> bool:
+        """Whether an occurrence is the user's own time, as Google's free/busy counts it: in a calendar of their own
+        (owned()), or an event they are a guest of and haven't declined (Google puts those in their own calendar).
+        Never a person's event or a busy block (people.py), nor a subscribed calendar's they aren't invited to."""
+        if o.get("other"):
+            return False
+        owned = self.owned(writable) if owned is None else owned
+        for x in o.get("copies") or [{"cal": o.get("cal"), "rsvp": o.get("rsvp")}]:
+            if x.get("cal") in owned or (x.get("rsvp") or "declined") != "declined":
+                return True
+        return False
+
     def my_busy(self, t0: int, t1: int, account: Optional[str] = None) -> List[List[int]]:
-        """The user's busy times between t0 and t1 (ms), across all their accounts (or one): the timed events of the
-        calendars they own, shown as busy, not declined -- read from the cache, so a shared event counts once and an
-        account offline still counts."""
-        cals = [c["id"] for c in self.calendars(account) if c["access"] == "owner"]
+        """The user's busy times between t0 and t1 (ms), across all their accounts (or one): the timed events that are
+        their own time (users_time: their own calendars, and invitations they haven't declined), shown as busy, not
+        declined -- read from the cache, so a shared event counts once and an account offline still counts. Other
+        people's calendars and busy blocks never count."""
+        owned = self.owned(account=account)
+        cals = [c["id"] for c in self.calendars(account) if not c["busy_only"]]
         busy = []
         for o in self.occurrences(from_ms(t0, UTC), from_ms(t1, UTC), cals):
-            if o["all_day"] or o["transparency"] == "transparent" or o["rsvp"] == "declined":
+            if o["all_day"] or o["transparency"] == "transparent" or o["rsvp"] == "declined" or \
+                    not self.users_time(o, owned):
                 continue
             busy.append([max(o["start"], t0), min(o["end"], t1)])
         return sorted(busy)
@@ -1423,6 +1459,18 @@ class Core:
                     t = max(t + step, -(-clash[1] // step) * step)
             day += timedelta(days=1)
         return out, fb
+
+
+GROUP_DOMAIN = re.compile(r"(^|\.)(group|import|resource)(\.v)?\.calendar\.google\.com$|^group\.", re.I)
+
+
+def person_cal(cal_id: str, mine: set) -> bool:
+    """Whether a calendar is someone else's own -- a person's, its id their address -- rather than one of the user's,
+    a group's, a resource's or a holiday calendar (ids under group / import / resource domains)."""
+    cal_id = str(cal_id or "").lower()
+    if "@" not in cal_id or cal_id in mine:
+        return False
+    return not GROUP_DOMAIN.search(cal_id.rsplit("@", 1)[1])
 
 
 def video_of(e: dict) -> Optional[dict]:
