@@ -40,10 +40,11 @@ def check_client(config) -> dict:
 
 
 class SignIn:
-    def __init__(self, client: dict, scopes, done: Callable[[Optional[dict], str], None]):
+    def __init__(self, client: dict, scopes, done: Callable[[Optional[dict], str], None], hint: str = ""):
         """`done(saved, error)`: called once, with the sign-in to keep ({client, token, refresh_token, expiry,
-        scopes}) or why it failed."""
-        self.client, self.scopes, self._done = client, list(scopes), done
+        scopes}) or why it failed. `hint`: the account's address, when signing in to one again (Google offers it
+        first)."""
+        self.client, self.scopes, self._done, self.hint = client, list(scopes), done, hint
         self.server: Optional[HTTPServer] = None
         self.flow: Optional[Flow] = None
         self._finished = threading.Event()
@@ -74,8 +75,9 @@ class SignIn:
         port = self.server.server_address[1]
         self.flow = Flow.from_client_config(self.client, scopes=self.scopes, redirect_uri=f"http://127.0.0.1:{port}/",
                                             autogenerate_code_verifier=True)
-        url, self.state = self.flow.authorization_url(access_type="offline", prompt="consent",
-                                                      include_granted_scopes="true")
+        more = {"login_hint": self.hint} if self.hint else {}
+        url, self.state = self.flow.authorization_url(access_type="offline", prompt="consent select_account",
+                                                      include_granted_scopes="true", **more)
         threading.Thread(target=self._serve, name="calendar-signin", daemon=True).start()
         return url
 

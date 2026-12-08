@@ -18,18 +18,19 @@ from zoneinfo import ZoneInfo
 from galaxia_app.manifest import load
 from galaxia_app.testing import FakeGalaxia
 
-from fake_google import ME, TEAM, FakeGoogle
+from fake_google import ME, OTHER, TEAM, FakeGoogle
 from galaxia_calendar import backend as be
 from galaxia_calendar import assist, recur
 from galaxia_calendar.google import Google, credentials_of
 from galaxia_calendar.oauth import ClientError, SignIn, check_client
 from galaxia_calendar.providers import AuthError, OfflineError, SyncReset
-from galaxia_calendar.sample import Sample
+from galaxia_calendar.sample import HOME, Sample
 from galaxia_calendar.store import Store
 from galaxia_calendar.times import UTC, ms
 
 FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NY = ZoneInfo("America/New_York")
+K_ME, K_TEAM, K_OTHER = f"{ME}|{ME}", f"{ME}|{TEAM}", f"{OTHER}|{OTHER}"     # calendars' keys: account|id
 
 
 def until(fn, seconds=10.0):
@@ -234,7 +235,7 @@ class SampleTest(unittest.TestCase):
         self.assertTrue(any("date" in e["start"] for e in flat))                   # all day
         self.assertTrue(any(a.get("self") and a["responseStatus"] == "needsAction"
                             for e in flat for a in e.get("attendees") or []))      # an invitation
-        self.assertFalse(next(c for c in s.calendars() if c["summary"] == "Running club")["selected"])
+        self.assertFalse(next(c for c in Sample(d, HOME).calendars() if c["summary"] == "Running club")["selected"])
         made = s.insert(s.calendars()[0]["id"], {"summary": "Mine", "start": {"date": "2026-01-01"}, "end": {"date": "2026-01-02"}})
         self.assertIn(made["id"], [e["id"] for e in Sample(d).changes(s.calendars()[0]["id"], None, 0)[0]])
 
@@ -377,7 +378,7 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.h.g.events[ME]["review"]["start"]["dateTime"], at(self.today, 15))
         self.h.tool("propose", {"action": "create", "title": "Focus", "start": at(self.today + timedelta(days=1), 14)})
         (p,) = self.h.get("state")["proposals"]
-        self.h.post("create", {"cal": ME, "proposal": p["id"], "changed": True,
+        self.h.post("create", {"cal": K_ME, "proposal": p["id"], "changed": True,
                                "event": {"title": "Deep focus", "start": at(self.today + timedelta(days=1), 15),
                                          "end": at(self.today + timedelta(days=1), 16)}})
         self.assertTrue(any("changed your Calendar proposal" in t and "Deep focus" in t for t in self.h.told()))
@@ -476,7 +477,7 @@ class BackendTest(unittest.TestCase):
         status, got = self.h.post("settings", {"work_start": "9am"}, ok=False)
         self.assertEqual(status, 400)
         self.assertEqual(self.h.post("settings", {"week_start": 1, "second_tz": "Europe/Lisbon", "ai_brief": False})["settings"]["week_start"], 1)
-        self.h.post("settings", {"shown": {TEAM: False}})
+        self.h.post("settings", {"shown": {K_TEAM: False}})
         self.assertNotIn("Offsite", [o["title"] for o in self.h.get("events", start=self.range()[0], end=self.range()[1])["events"]])
         self.h.post("disconnect")
         self.assertFalse(os.path.exists(os.path.join(self.h.data, "credentials.json")))
@@ -564,9 +565,299 @@ class SampleBackendTest(unittest.TestCase):
             self.addCleanup(made[0].stop)
             inst = fake.open()
             self.assertTrue(until(lambda: made[0].status == "connected"))
+            self.assertTrue(until(lambda: all(a["status"] == "connected" for a in fake.json(inst, "GET", "state")[1]["accounts"])))
             status, st = fake.json(inst, "GET", "state")
             self.assertEqual((st["setup"]["provider"], st["setup"]["account"]), ("sample", "alex.rivera@example.com"))
+            self.assertEqual([(a["email"], a["said"]) for a in st["accounts"]],
+                             [("alex.rivera@example.com", "Work"), (HOME, "Personal")])
+            # "Add account" on the sample: its next made-up account, no sign-in; then none is left
+            self.assertEqual(fake.json(inst, "POST", "signin", {"client": {}})[1], {"added": "alex@studio.example"})
             self.assertEqual(fake.json(inst, "POST", "signin", {"client": {}})[0], 403)
+
+
+class MultiAccountTest(unittest.TestCase):
+    """Two Google accounts in one Calendar: the first carried over from the single sign-in kept before, the second
+    added by signing in (one OAuth client, a token each). Each syncs on its own; one grid; an event both have drawn
+    once; busy times and conflicts across both; writes through the account an event belongs to."""
+
+    def setUp(self):
+        self.h = Host(self)
+        self.g = self.h.g
+        self.today = self.h.today
+        self.g.add_account(OTHER, "Dana at home")
+        self.g.add(OTHER, {"id": "yoga", "summary": "Yoga", "start": {"dateTime": at(self.today + timedelta(days=1), 18)},
+                           "end": {"dateTime": at(self.today + timedelta(days=1), 19)},
+                           "organizer": {"email": OTHER, "self": True}})
+        # a clash with work: Design review is 15:00 - 16:00 today
+        self.g.add(OTHER, {"id": "pickup", "summary": "School pickup", "start": {"dateTime": at(self.today, 15.5)},
+                           "end": {"dateTime": at(self.today, 16.25)}, "organizer": {"email": OTHER, "self": True}})
+        # one event both accounts have: work invited home
+        self.g.invite([ME, OTHER], {"id": "dinner", "summary": "Team dinner",
+                                    "start": {"dateTime": at(self.today + timedelta(days=2), 19)},
+                                    "end": {"dateTime": at(self.today + timedelta(days=2), 21)},
+                                    "organizer": {"email": ME, "displayName": "Dana Reyes"},
+                                    "attendees": [{"email": ME, "organizer": True, "responseStatus": "accepted"},
+                                                  {"email": OTHER, "responseStatus": "needsAction"}]})
+        self.add_other()
+        self.assertTrue(self.h.app.sync())                         # (the work account's new events too)
+
+    def add_other(self):
+        got = self.h.post("signin", {"client": None})              # the client kept: asked once
+        q = self.g.consent(got["url"], email=OTHER)
+        self.assertIn("select_account", q["prompt"])               # Google lets the user pick another account
+        urlopen(f"{q['redirect_uri']}?state={q['state']}&code={q['code']}").read()
+        self.assertTrue(until(lambda: [(a["email"], a["status"]) for a in self.h.get("state")["accounts"]] ==
+                              [(ME, "connected"), (OTHER, "connected")]), self.h.get("state")["accounts"])
+
+    def range(self, days=7):
+        a = datetime(self.today.year, self.today.month, self.today.day, tzinfo=NY)
+        return ms(a - timedelta(days=1)), ms(a + timedelta(days=days))
+
+    @staticmethod
+    def creds(data):
+        with open(os.path.join(data, "credentials.json")) as f:
+            return json.load(f)
+
+    def events(self):
+        return self.h.get("events", start=self.range()[0], end=self.range()[1])["events"]
+
+    def test_one_grid_grouped_calendars_and_the_shared_event_drawn_once(self):
+        st = self.h.get("state")
+        self.assertEqual([(c["account"], c["name"]) for c in st["calendars"]],
+                         [(ME, "Dana Reyes"), (ME, "Team"), (OTHER, "Dana at home")])
+        self.assertEqual([c["id"] for c in st["calendars"]], [K_ME, K_TEAM, K_OTHER])
+        creds = self.creds(self.h.data)
+        self.assertEqual(sorted(creds["accounts"]), sorted([ME, OTHER]))     # one client, a token each
+        self.assertIn("client_id", creds["client"]["installed"])
+        evs = self.events()
+        titles = [o["title"] for o in evs]
+        self.assertIn("Yoga", titles)
+        self.assertIn("Design review", titles)
+        self.assertEqual(titles.count("Team dinner"), 1)
+        dinner = next(o for o in evs if o["title"] == "Team dinner")
+        self.assertEqual((dinner["account"], dinner["accounts"]), (ME, [ME, OTHER]))   # the organizer's copy stands
+        self.assertEqual([x["account"] for x in dinner["copies"]], [ME, OTHER])
+        self.assertNotIn("Team dinner", [o["title"] for o in st["invitations"]])    # its own account invited it
+
+    def test_one_account_expiring_leaves_the_other_syncing(self):
+        self.g.revoke(OTHER)
+        self.g.add(ME, {"id": "late", "summary": "Late add", "start": {"dateTime": at(self.today + timedelta(days=1), 10)},
+                        "end": {"dateTime": at(self.today + timedelta(days=1), 11)}})
+        self.assertFalse(self.h.app.sync())
+        accts = {a["email"]: a for a in self.h.get("state")["accounts"]}
+        self.assertEqual((accts[ME]["status"], accts[OTHER]["status"]), ("connected", "expired"))
+        self.assertIn("sign in again", accts[OTHER]["error"])
+        self.assertEqual(self.h.get("state")["setup"]["status"], "connected")
+        titles = [o["title"] for o in self.events()]
+        self.assertIn("Late add", titles)                          # the work account synced
+        self.assertIn("Yoga", titles)                              # the home account's cache still drawn
+        self.g.offline = True
+        self.h.app.sync()
+        self.assertEqual(self.h.app.accts[ME].status, "offline")
+        self.g.offline = False
+        self.g.refresh_tokens.add(f"rt-{OTHER}")
+        self.assertTrue(self.h.app.sync())
+        self.assertEqual({a.status for a in self.h.app.accts.values()}, {"connected"})
+
+    def test_signing_in_again_to_an_expired_account_keeps_it_in_its_place(self):
+        self.g.revoke(OTHER)
+        self.h.app.sync()
+        got = self.h.post("signin", {"client": None, "hint": OTHER})
+        q = self.g.consent(got["url"], email=OTHER)
+        self.assertEqual(q["login_hint"], OTHER)
+        urlopen(f"{q['redirect_uri']}?state={q['state']}&code={q['code']}").read()
+        self.assertTrue(until(lambda: self.h.app.accts[OTHER].status == "connected"))
+        self.assertEqual(list(self.h.app.accts), [ME, OTHER])
+
+    def test_busy_times_and_conflicts_count_across_accounts(self):
+        _, facts = self.h.app.day_facts(self.today)
+        clash = [f["text"] for f in facts if f["kind"] == "conflict"]
+        self.assertEqual(len(clash), 1, facts)
+        self.assertIn("across accounts", clash[0])
+        self.assertIn('"Design review"', clash[0])
+        self.assertIn('"School pickup"', clash[0])
+        d = self.today + timedelta(days=1)
+        fb = self.h.post("freebusy", {"emails": [], "start": ms(datetime(d.year, d.month, d.day, tzinfo=NY)),
+                                      "end": ms(datetime(d.year, d.month, d.day, 23, tzinfo=NY))})
+        self.assertIn([ms(datetime(d.year, d.month, d.day, 18, tzinfo=NY)), ms(datetime(d.year, d.month, d.day, 19, tzinfo=NY))],
+                      fb["busy"]["me"])                            # the home account's yoga is the user's busy time
+        only = self.h.post("freebusy", {"emails": [], "account": ME, "start": ms(datetime(d.year, d.month, d.day, tzinfo=NY)),
+                                        "end": ms(datetime(d.year, d.month, d.day, 23, tzinfo=NY))})
+        self.assertNotIn([ms(datetime(d.year, d.month, d.day, 18, tzinfo=NY)), ms(datetime(d.year, d.month, d.day, 19, tzinfo=NY))],
+                         only["busy"]["me"])
+        dd = self.today + timedelta(days=2)                         # the dinner both have: busy once
+        two = self.h.app.my_busy(ms(datetime(dd.year, dd.month, dd.day, tzinfo=NY)),
+                                 ms(datetime(dd.year, dd.month, dd.day, 23, tzinfo=NY)))
+        self.assertEqual(len([b for b in two if b[0] == ms(datetime(dd.year, dd.month, dd.day, 19, tzinfo=NY))]), 1)
+
+    def test_agents_read_every_account_named_and_can_narrow_to_one(self):
+        text = self.h.tool("list", {"start": self.today.isoformat(), "end": (self.today + timedelta(days=2)).isoformat()})
+        self.assertIn(f"Yoga", text)
+        self.assertIn(f"({OTHER})", text)
+        self.assertIn(f"calendar Dana Reyes ({ME})", text)
+        self.assertEqual(text.count("Team dinner"), 1)
+        self.assertIn("in both accounts", text)
+        one = self.h.tool("list", {"start": self.today.isoformat(), "end": (self.today + timedelta(days=2)).isoformat(),
+                                   "account": OTHER})
+        self.assertIn("Yoga", one)
+        self.assertNotIn("Design review", one)
+        self.assertIn("Accounts:", self.h.tool("list", {}))
+        detail = self.h.tool("event", {"id": "dinner"})
+        self.assertIn(f"of the account {ME}", detail)
+        self.assertIn(f"Also in: {OTHER}", detail)
+        self.assertIn(f"of the account {OTHER}", self.h.tool("event", {"id": "dinner", "account": OTHER}))
+        d = self.today + timedelta(days=1)
+        free = self.h.tool("free", {"duration": 60, "start": f"{d.isoformat()}T17:00", "end": f"{d.isoformat()}T20:00",
+                                    "working_hours": False})
+        self.assertIn("in all your accounts", free)
+        self.assertNotIn("6:00 PM - 7:00 PM", free)                # yoga, in the home account
+        self.assertIn("5:00 PM - 6:00 PM", free)
+        self.assertIn("Invalid", self.h.tool("list", {"account": "nobody@example.com"}) + "Invalid")
+
+    def test_a_proposal_goes_to_the_calendar_and_account_it_names(self):
+        d = self.today + timedelta(days=3)
+        said = self.h.tool("propose", {"action": "create", "title": "Haircut", "start": at(d, 12), "account": OTHER})
+        self.assertIn(f'in the calendar "Dana at home" of {OTHER}', said)
+        said = self.h.tool("propose", {"action": "create", "title": "Planning", "start": at(d, 10)})
+        self.assertIn(f'in the calendar "Dana Reyes" of {ME}', said)
+        props = self.h.get("state")["proposals"]
+        self.assertEqual([(p["fields"]["title"], p["cal"], p["account"]) for p in props],
+                         [("Haircut", K_OTHER, OTHER), ("Planning", K_ME, ME)])
+        for p in props:
+            self.h.post("proposal", {"id": p["id"], "action": "accept"})
+        self.assertTrue(any(e.get("summary") == "Haircut" for e in self.g.events[OTHER].values()))
+        self.assertFalse(any(e.get("summary") == "Haircut" for e in self.g.events[ME].values()))
+        self.assertTrue(any(e.get("summary") == "Planning" for e in self.g.events[ME].values()))
+        # the default account: new events (and proposals naming none) go there
+        self.h.post("settings", {"default_account": OTHER})
+        self.assertEqual(self.h.get("state")["default_cal"], K_OTHER)
+        said = self.h.tool("propose", {"action": "create", "title": "Swim", "start": at(d, 7)})
+        self.assertIn(f"of {OTHER}", said)
+        status, _ = self.h.post("settings", {"default_account": "nobody@example.com"}, ok=False)
+        self.assertEqual(status, 404)
+
+    def test_writes_go_through_the_account_an_event_belongs_to(self):
+        self.h.post("update", {"id": "yoga", "event": {"title": "Yoga (hot)"}})
+        self.assertEqual(self.g.events[OTHER]["yoga"]["summary"], "Yoga (hot)")
+        made = self.h.post("create", {"cal": K_OTHER, "event": {"title": "Vet", "start": at(self.today + timedelta(days=4), 9),
+                                                                 "end": at(self.today + timedelta(days=4), 10)}})["event"]
+        self.assertEqual((made["account"], made["cal"]), (OTHER, K_OTHER))
+        self.assertIn(made["id"], self.g.events[OTHER])
+        self.assertEqual(self.h.app.store.get("last_used"), OTHER)           # the account last used: new events'
+        status, got = self.h.post("update", {"id": "yoga", "event": {"to_cal": K_ME}}, ok=False)
+        self.assertEqual(status, 403)                                          # never across accounts
+        self.assertIn("one account", got["message"])
+        # an invitation both accounts got from someone else: answered as the account picked
+        self.g.invite([ME, OTHER], {"id": "gala", "summary": "Gala", "start": {"dateTime": at(self.today + timedelta(days=5), 19)},
+                                    "end": {"dateTime": at(self.today + timedelta(days=5), 22)},
+                                    "organizer": {"email": "host@club.example", "displayName": "The Club"},
+                                    "attendees": [{"email": "host@club.example", "organizer": True, "responseStatus": "accepted"},
+                                                  {"email": ME, "responseStatus": "needsAction"},
+                                                  {"email": OTHER, "responseStatus": "needsAction"}]})
+        self.h.app.sync()
+        self.h.post("rsvp", {"id": "gala", "response": "declined", "account": OTHER})
+        mine = lambda cal, who: next(a for a in self.g.events[cal]["gala"]["attendees"] if a["email"] == who)["responseStatus"]  # noqa: E731
+        self.assertEqual((mine(OTHER, OTHER), mine(ME, ME)), ("declined", "needsAction"))
+        self.h.tool("propose", {"action": "rsvp", "event": "gala", "response": "yes"})
+        (p,) = [p for p in self.h.get("state")["proposals"] if p["action"] == "rsvp"]
+        self.assertEqual(p["account"], ME)                                     # the one still not answered
+        self.h.post("proposal", {"id": p["id"], "action": "accept"})
+        self.assertEqual(mine(ME, ME), "accepted")
+
+    def test_agents_told_of_changes_name_the_account(self):
+        self.g.change(OTHER, "yoga", summary="Yoga moved", start={"dateTime": at(self.today + timedelta(days=1), 19)},
+                      end={"dateTime": at(self.today + timedelta(days=1), 20)},
+                      organizer={"email": "studio@yoga.example", "displayName": "Yoga Studio"})
+        self.h.app.sync()
+        told = [t for t in self.h.told() if "Yoga moved" in t]
+        self.assertEqual(len(told), 1, self.h.told())
+        self.assertTrue(told[0].endswith(f"[Calendar · {OTHER}]"), told[0])
+        self.h.post("account", {"email": OTHER, "label": "Home"})
+        self.g.change(OTHER, "yoga", summary="Yoga again")
+        self.h.app.sync()
+        self.assertTrue(any(t.endswith("[Calendar · Home]") for t in self.h.told() if "Yoga again" in t))
+
+    def test_name_colour_default_and_removing_an_account(self):
+        got = self.h.post("account", {"email": OTHER, "label": "  Home  ", "color": "#D81B60"})["account"]
+        self.assertEqual((got["label"], got["said"], got["color"]), ("Home", "Home", "#d81b60"))
+        self.assertEqual(self.h.post("account", {"email": OTHER, "color": "red"}, ok=False)[0], 400)
+        self.h.post("settings", {"default_calendar": K_OTHER})
+        self.assertEqual(self.h.get("state")["settings"]["default_account"], OTHER)
+        self.assertEqual(self.h.post("settings", {"default_calendar": K_TEAM}, ok=False)[0], 400)   # read only
+        self.h.post("settings", {"shown": {K_OTHER: False}})
+        self.h.post("remove_account", {"email": OTHER})
+        st = self.h.get("state")
+        self.assertEqual([a["email"] for a in st["accounts"]], [ME])
+        self.assertEqual(st["settings"]["default_account"], "")
+        self.assertEqual(st["default_cal"], K_ME)
+        self.assertNotIn(K_OTHER, st["settings"]["shown"])
+        self.assertEqual([c["account"] for c in st["calendars"]], [ME, ME])
+        self.assertEqual(self.h.app.store.calendars(OTHER), [])                         # its cache deleted
+        titles = [o["title"] for o in self.events()]
+        self.assertNotIn("Yoga", titles)
+        self.assertIn("Team dinner", titles)                                  # (the work account's copy)
+        self.assertEqual(list(self.creds(self.h.data)["accounts"]), [ME])
+        self.h.post("remove_account", {"email": ME})
+        self.assertFalse(os.path.exists(os.path.join(self.h.data, "credentials.json")))   # the last: the client too
+        self.assertEqual(self.h.get("state")["setup"]["status"], "off")
+
+
+class CarriedOverTest(unittest.TestCase):
+    """The data of the one account kept before there could be several becomes the first account: its sign-in, its
+    cache (read even offline), the calendars it showed, its proposals' calendars."""
+
+    def test_the_old_single_account_data_becomes_the_first_account(self):
+        g = FakeGoogle().start()
+        self.addCleanup(g.stop)
+        data = tempfile.mkdtemp(prefix="cal-old-")
+        self.addCleanup(shutil.rmtree, data, True)
+        today = datetime.now(NY).date()
+        with open(os.path.join(data, "credentials.json"), "w") as f:
+            json.dump({**g.saved(), "home": "/somewhere"}, f)              # the old shape: one sign-in at the top
+        s = Store(os.path.join(data, "calendar.db"))
+        cals = [{"id": ME, "summary": ME, "summaryOverride": "Dana Reyes", "primary": True, "accessRole": "owner",
+                 "backgroundColor": "#039be5"},
+                {"id": TEAM, "summary": "Team", "accessRole": "reader", "backgroundColor": "#33b679"}]
+        for i, cal in enumerate(cals):                                     # (as the old store kept them: bare ids)
+            s._do("insert into calendars (id, data, ord) values (?, ?, ?)", (cal["id"], json.dumps(cal), i))
+        kept = {"id": "kept", "summary": "Kept from before", "start": {"dateTime": at(today, 11)},
+                "end": {"dateTime": at(today, 12)}}
+        s._do("insert into events (cal, id, series, start_ms, end_ms, recurring, status, data) values "
+              "(?, ?, '', ?, ?, 0, 'confirmed', ?)",
+              (ME, "kept", ms(datetime(today.year, today.month, today.day, 11, tzinfo=NY)),
+               ms(datetime(today.year, today.month, today.day, 12, tzinfo=NY)), json.dumps(kept)))
+        s.set_sync(ME, "999999")
+        s.set_sync(TEAM, "999999")
+        s.put("account", {"email": ME, "name": "Dana Reyes", "timezone": "America/New_York", "week_start": 0})
+        s.put("synced_cals", [ME, TEAM])
+        s.put("settings", {"shown": {TEAM: False}, "work_start": "08:30"})
+        s.add_proposal({"action": "create", "cal": ME, "fields": {"title": "Old idea", "start": 1, "end": 2}})
+        s.close()
+        g.offline = True                                                   # the cache alone: nothing fetched
+        env = mock.patch.dict(os.environ, {"GALAXIA_CALENDAR_GOOGLE": g.origin, "GALAXIA_CALENDAR_PROVIDER": "",
+                                           "GALAXIA_CALENDAR_AGENTS": "", "OAUTHLIB_INSECURE_TRANSPORT": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        made = []
+        fake = FakeGalaxia(lambda gx: made.append(be.setup(gx)), folder=FOLDER, data=data)
+        self.addCleanup(fake.close)
+        self.addCleanup(made[0].stop)
+        inst = fake.open()
+        st = fake.json(inst, "GET", "state")[1]
+        self.assertEqual([a["email"] for a in st["accounts"]], [ME])
+        self.assertEqual([c["id"] for c in st["calendars"]], [K_ME, K_TEAM])
+        self.assertEqual([c["shown"] for c in st["calendars"]], [True, False])
+        self.assertEqual(st["settings"]["work_start"], "08:30")
+        self.assertEqual(st["proposals"][0]["cal"], K_ME)
+        a = ms(datetime(today.year, today.month, today.day, tzinfo=NY))
+        evs = fake.json(inst, "GET", "events", query={"start": str(a), "end": str(a + 86400000)})[1]["events"]
+        self.assertEqual([(o["title"], o["cal"], o["account"]) for o in evs], [("Kept from before", K_ME, ME)])
+        creds = MultiAccountTest.creds(data)
+        self.assertEqual((list(creds["accounts"]), creds["accounts"][ME]["refresh_token"]), ([ME], "rt-good"))
+        self.assertEqual(oct(os.stat(os.path.join(data, "credentials.json")).st_mode & 0o777), "0o600")
+        g.offline = False
+        self.assertTrue(until(lambda: made[0].sync()))
+        self.assertEqual(made[0].accts[ME].status, "connected")
 
 
 if __name__ == "__main__":

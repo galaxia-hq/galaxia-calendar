@@ -3,7 +3,9 @@ told to them, their proposals (a new event, a change, a deletion, an RSVP) kept 
 discard -- the agent told which -- and the app's own agent ("Calendar"), asked for the AI features: quick add it can't
 read, finding a time, the daily brief, meeting prep. Reminders and invitations notified to the user.
 
-Calendar never writes to the calendar on an agent's behalf: an agent proposes; only the user's click writes.
+Calendar never writes to the calendar on an agent's behalf: an agent proposes; only the user's click writes. With two
+or more accounts, what agents are told and read names the account of each event, and a proposal says which
+calendar of which account it will use.
 
 GALAXIA_CALENDAR_AGENTS=held (tests, scratch platforms): asks of its own agent are kept, never sent, so no agent is
 started."""
@@ -17,7 +19,7 @@ from typing import Dict, List, Optional, Tuple
 
 from galaxia_app import Busy, Caller, GalaxiaError, Here, Instance, Invalid, NotFound, Refused
 
-from galaxia_calendar.core import COLOR_NAMES, span_words
+from galaxia_calendar.core import COLOR_NAMES, Account, span_words, split
 from galaxia_calendar.times import UTC, at_midnight, from_ms, moment, ms, parse_given, said_day
 
 STREAM = "Calendar"
@@ -71,7 +73,8 @@ class Assist:
         if v.get("event"):
             try:
                 o = self.find(v["event"])
-                return f'the event "{o["title"] or "(no title)"}" ({span_words(o, tz)})  [event {o["id"]}]'
+                return f'the event "{o["title"] or "(no title)"}" ({span_words(o, tz)}{self._in_accounts(o)})  ' \
+                       f'[event {o["id"]}]'
             except (NotFound, Invalid):
                 pass
         try:
@@ -126,17 +129,18 @@ class Assist:
 
     # -- changes made by others, told to agents; invitations and reminders, to the user
 
-    def changed_by_others(self, cal: dict, items: List[dict]) -> None:
+    def changed_by_others(self, a: Account, key: str, items: List[dict]) -> None:
         tz = self.tz()
         now = time.time()
         told = []
-        me = self.account.get("email", "").lower()
+        me = a.email.lower()
+        where = f" · {a.said()}" if self.multi() else ""
         for e in items:
             eid = e.get("id") or ""
             if any(now - self._written.get(k, 0) < 180 for k in (eid, e.get("recurringEventId") or "")):
                 continue
-            old = self.store.event(cal["id"], eid)
-            mine = next((a for a in e.get("attendees") or [] if a.get("self") or (a.get("email") or "").lower() == me),
+            old = self.store.event(key, eid)
+            mine = next((x for x in e.get("attendees") or [] if x.get("self") or (x.get("email") or "").lower() == me),
                         None)
             try:
                 end = moment(e.get("end") or e.get("originalStartTime") or e.get("start"), tz) \
@@ -145,7 +149,11 @@ class Assist:
                 end = None
             if end is not None and not e.get("recurrence") and end.timestamp() < now - 86400:
                 continue                                    # long past: not news
-            who = (e.get("organizer") or {}).get("displayName") or (e.get("organizer") or {}).get("email") or "someone"
+            org = e.get("organizer") or {}
+            org_email = (org.get("email") or "").lower()
+            if org_email in self.mine() and org_email != me and e.get("status") != "cancelled" and old is None:
+                continue                                    # one of the user's accounts invited another: not news
+            who = org.get("displayName") or org.get("email") or "someone"
             title = e.get("summary") or (old or {}).get("summary") or "(no title)"
             if e.get("status") == "cancelled":
                 if old is None and not e.get("recurringEventId"):
@@ -153,9 +161,9 @@ class Assist:
                 text = f'Cancelled: "{title}"' + (f" (was {self._when(old)})" if old and old.get("start") else "")
             elif mine is not None and mine.get("responseStatus") == "needsAction" and old is None:
                 text = f'New invitation from {who}: "{title}", {self._when(e)}'
-                self.notify_invite(cal["id"], e)
+                self.notify_invite(key, e)
             elif old is None:
-                if (e.get("organizer") or {}).get("self"):
+                if org.get("self"):
                     text = f'Added to the calendar: "{title}", {self._when(e)}'
                 else:
                     text = f'Added by {who}: "{title}", {self._when(e)}'
@@ -163,7 +171,8 @@ class Assist:
                 moved = old.get("start") != e.get("start") or old.get("end") != e.get("end")
                 what = "moved to " + self._when(e) if moved else "changed"
                 text = f'Changed by {who}: "{title}" {what}'
-            told.append((text, f"calendar:{eid}:{e.get('updated') or e.get('etag') or ''}", who))
+            uid = e.get("iCalUID") or eid
+            told.append((text, f"calendar:{uid}:{e.get('updated') or e.get('etag') or ''}", who))
         if not told or self.settings()["tell_agents"] == "none":
             return
         for here in self.instances():
@@ -172,10 +181,10 @@ class Assist:
             except GalaxiaError:
                 continue
             for ch in attached:
-                for text, key, who in told:
+                for text, k, who in told:
                     try:
-                        here.agents.tell(f"{text}  [Calendar]", channel=ch, source=STREAM, author=who,
-                                         id=f"{key}:{ch}")
+                        here.agents.tell(f"{text}  [Calendar{where}]", channel=ch, source=STREAM, author=who,
+                                         id=f"{k}:{ch}")
                     except GalaxiaError:
                         pass
 
@@ -195,6 +204,7 @@ class Assist:
                          "date" in e["start"], tz)
 
     def notify_invite(self, cal: str, e: dict) -> None:
+        """An invitation notified once (by its id: one invitation to two of the user's accounts, once)."""
         who = (e.get("organizer") or {}).get("displayName") or (e.get("organizer") or {}).get("email") or ""
         show = ["ag", "system"] if self.settings()["notify_system"] else ["ag"]
         for here in self.instances()[:1]:
@@ -237,7 +247,7 @@ class Assist:
 
     def remind(self) -> None:
         """Reminders due notified ("Design review in 10 min", Join), once each; those of events over cleared."""
-        if self.pv is None or not self.instances():
+        if not self.live() or not self.instances():
             return
         now = time.time()
         n = int(now * 1000)
@@ -279,7 +289,7 @@ class Assist:
     def brief_due(self) -> None:
         """The day's brief asked of its own agent once its time (brief_time) has come, if it's on."""
         s = self.settings()
-        if self.pv is None or not s["ai_brief"] or self.status != "connected" or \
+        if not self.live() or not s["ai_brief"] or self.status != "connected" or \
                 os.environ.get(AGENTS_ENV, "").lower() == "held":
             return
         tz = self.tz()
@@ -306,7 +316,12 @@ class Assist:
         for i, a in enumerate(timed):
             for b in timed[i + 1:]:
                 if b["start"] < a["end"] and a["start"] < b["end"]:
-                    facts.append({"kind": "conflict", "text": f'Conflict: "{a["title"]}" and "{b["title"]}" overlap'})
+                    if a["account"] != b["account"] and not set(a["accounts"]) & set(b["accounts"]):
+                        text = (f'Conflict across accounts: "{a["title"]}" ({self.said_account(a["account"])}) and '
+                                f'"{b["title"]}" ({self.said_account(b["account"])}) overlap')
+                    else:
+                        text = f'Conflict: "{a["title"]}" and "{b["title"]}" overlap'
+                    facts.append({"kind": "conflict", "text": text, "events": [a["id"], b["id"]]})
         run: List[dict] = []
         for o in sorted(timed, key=lambda o: o["start"]):
             if run and o["start"] - max(x["end"] for x in run) <= 5 * 60000:
@@ -317,13 +332,14 @@ class Assist:
                 run = [o]
         if len(run) >= 3:
             facts.append({"kind": "stretch", "text": self._stretch(run, tz)})
-        me_domain = (self.account.get("email", "").split("@") + [""])[1]
+        inside = {e.split("@")[1] for e in self.mine() if "@" in e}
         for o in timed:
-            others = [a for a in o["attendees"] if not a["self"] and not a["resource"]]
+            others = [a for a in o["attendees"] if not a["self"] and not a["resource"]
+                      and a["email"].lower() not in self.mine()]
             if others and not o["description"].strip() and not o["video"]:
                 facts.append({"kind": "no_agenda", "text": f'No agenda or link: "{o["title"]}"'})
             outside = sorted({a["email"].split("@")[1] for a in others if "@" in a["email"]
-                              and a["email"].split("@")[1] != me_domain})
+                              and a["email"].split("@")[1] not in inside and a["email"].lower() not in self.mine()})
             if outside:
                 facts.append({"kind": "outside", "text": f'Guests from {", ".join(outside)}: "{o["title"]}"'})
             if o["rsvp"] == "needsAction":
@@ -403,13 +419,20 @@ class Assist:
         s = self.settings()
         if not s[SETTING_OF[kind]]:
             raise Refused("That AI feature is off in Calendar's settings.")
-        if self.pv is None:
+        if not self.live():
             raise Refused("Calendar isn't connected.")
         tz = self.tz()
         now = datetime.fromtimestamp(time.time(), tz)
         today = f"{now.strftime('%A')}, {said_day(now)}, {now.year}"
         ctx = (f"Today is {today}, {now.strftime('%H:%M')} in the user's time zone ({self.tz_name() or 'UTC'}); "
                f"working hours {s['work_start']}-{s['work_end']}; default event length {s['default_length']} min.")
+        if self.multi():
+            d = self.store.calendar(self.default_cal()) or {}
+            ctx += (" The user's accounts: " + "; ".join(f"{a.said()} ({a.email})" if a.said() != a.email else a.email
+                                                       for a in self.accts.values()) +
+                    f". New events go to \"{d.get('summaryOverride') or d.get('summary') or ''}\" of "
+                    f"{self.default_account()} unless they mean another account (calendar_propose's `account`); "
+                    "calendar_free counts their busy times in every account.")
         if kind in ("quick_add", "find_time"):
             words = " ".join(str(ask.get("text") or "").split())[:500]
             if not words:
@@ -519,9 +542,19 @@ class Assist:
         if o["repeat"]:
             more.append(o["repeat"].lower())
         cal = next((c["name"] for c in self.calendars() if c["id"] == o["cal"]), "")
-        if cal and o["cal"] != self.primary():
+        if self.multi():
+            more.append(f"calendar {cal} ({o['account']})" if cal else o["account"])
+            if len(o.get("accounts") or []) > 1:
+                more.append("in both accounts" if len(o["accounts"]) == 2 else f"in {len(o['accounts'])} accounts")
+        elif cal and o["cal"] != self.primary():
             more.append(f"calendar {cal}")
         return bits[0] + (" · " + " · ".join(more) if more else "") + f"  [event {o['id']}]"
+
+    def _in_accounts(self, o: dict) -> str:
+        if not self.multi():
+            return ""
+        accts = o.get("accounts") or [o["account"]]
+        return ", in " + " and ".join(self.said_account(a) for a in accts)
 
     def details(self, o: dict) -> str:
         tz = self.tz()
@@ -543,7 +576,11 @@ class Assist:
                 + (", optional" if a["optional"] else "") + ")" for a in o["attendees"]))
         if o["rsvp"]:
             out.append(f"Your answer: {_said_rsvp(o['rsvp'])}")
-        out.append(f"Calendar: {cal}" + ("" if o["writable"] else " (read only)"))
+        out.append(f"Calendar: {cal}" + ("" if o["writable"] else " (read only)") +
+                   (f", of the account {o['account']}" if self.multi() else ""))
+        others = [a for a in o.get("accounts") or [] if a != o["account"]]
+        if others:
+            out.append("Also in: " + ", ".join(others) + " (the same event, in that account's calendar)")
         if o["colorId"]:
             out.append(f"Colour: {COLOR_NAMES.get(o['colorId'], o['colorId'])}")
         if o["transparency"] == "transparent":
@@ -558,24 +595,43 @@ class Assist:
 
     # -- tools
 
+    def _account_arg(self, args: dict) -> Optional[str]:
+        """An agent's `account`: one of the user's accounts, by address (or its name in Calendar)."""
+        a = str(args.get("account") or "").strip()
+        if not a:
+            return None
+        got = next((x for x in self.accts.values() if a.lower() in (x.email.lower(), x.said().lower())), None)
+        if got is None:
+            raise Invalid(f"{a}: not one of the user's accounts ({', '.join(self.accts) or 'none'})")
+        return got.email
+
     def list_tool(self, instance: Instance, args: dict) -> str:
         tz = self.tz()
-        if self.pv is None and not self.store.calendars():
+        if not self.live() and not self.store.calendars():
             raise Refused("Calendar isn't connected yet: ask the user to sign in with Google in the Calendar panel")
         now = datetime.fromtimestamp(time.time(), tz)
         q = str(args.get("query") or "").strip()
         limit = max(1, min(int(args.get("limit") or 60), 300))
+        account = self._account_arg(args)
         cals = None
         if args.get("calendar"):
             name = str(args["calendar"]).lower()
-            got = [c["id"] for c in self.calendars() if name in (c["id"].lower(), c["name"].lower())]
+            got = [c["id"] for c in self.calendars(account)
+                   if name in (c["id"].lower(), c["cal_id"].lower(), c["name"].lower())]
             if not got:
-                raise Invalid(f"{args['calendar']}: no such calendar ({', '.join(c['name'] for c in self.calendars())})")
+                raise Invalid(f"{args['calendar']}: no such calendar ({', '.join(c['name'] for c in self.calendars(account))})")
             cals = got
+        elif account:
+            cals = [c["id"] for c in self.calendars(account) if c["shown"]]
         if not args.get("start") and not args.get("end") and not q:
             today = now.date()
             out = [self.view_line(instance), f"Now: {said_day(now)}, {now.year}, {now.strftime('%H:%M')} "
                                              f"({self.tz_name() or 'UTC'})."]
+            if self.multi():
+                out.append("Accounts: " + "; ".join(
+                    f"{a.email}" + (f" ({a.said()})" if a.said() != a.email else "") +
+                    ("" if a.status == "connected" else f" -- {a.status}: {a.error or 'not syncing'}")
+                    for a in self.accts.values() if not account or a.email == account) + ".")
             for d, name in ((today, "Today"), (today + timedelta(days=1), "Tomorrow")):
                 evs = self.occurrences(at_midnight(d, tz), at_midnight(d + timedelta(days=1), tz), cals)
                 out.append(f"{name}, {said_day(d)}:" if evs else f"{name}, {said_day(d)}: nothing on the calendar.")
@@ -586,7 +642,8 @@ class Assist:
                     f"{p['id']} ({p['action']} \"{p.get('title') or p.get('target_title') or ''}\")" for p in pend))
             return "\n".join(out)
         if q and not args.get("start") and not args.get("end"):
-            hits = self.search(q, limit)
+            hits = [o for o in self.search(q, 300) if cals is None or o["cal"] in cals or
+                    any(x["cal"] in cals for x in o.get("copies") or [])][:limit]
             if not hits:
                 return f"Nothing in the calendar matches {q!r}."
             return f"Events matching {q!r} (upcoming first, then past):\n" + "\n".join(self.line(o, tz) for o in hits)
@@ -610,7 +667,7 @@ class Assist:
                 (f"\n(... {len(evs) - limit} more: narrow the range)" if len(evs) > limit else ""))
 
     def event_tool(self, instance: Instance, args: dict) -> str:
-        o = self.find(self.open_ref(args.get("id") or "", instance))
+        o = self.find(self.open_ref(args.get("id") or "", instance), self._account_arg(args))
         return self.details(o)
 
     def free_tool(self, instance: Instance, args: dict) -> str:
@@ -629,8 +686,11 @@ class Assist:
             raise Invalid("At most two months at a time.")
         guests = [self.resolve_guest(g) for g in (args.get("guests") or [])]
         working = args.get("working_hours", True) is not False
-        slots, fb = self.open_slots(guests, minutes, ms(t0), ms(t1), working, int(args.get("limit") or 12))
-        who = "you" + (" and " + ", ".join(guests) if guests else "")
+        account = self._account_arg(args)
+        slots, fb = self.open_slots(guests, minutes, ms(t0), ms(t1), working, int(args.get("limit") or 12),
+                                    account=account)
+        who = "you" + (f" (in {account} only)" if account else " (in all your accounts)" if self.multi() else "") + \
+            (" and " + ", ".join(guests) if guests else "")
         out = [f"Open {minutes}-minute times for {who}" + (" within working hours" if working else "") +
                f" ({self.tz_name() or 'UTC'}):"]
         out += [f"- {span_words({'start': a, 'end': b, 'all_day': False}, tz)}" for a, b in slots] or \
@@ -652,11 +712,17 @@ class Assist:
         if p["scope"] not in ("this", "following", "all"):
             raise Invalid("scope: this, following or all")
         target = None
+        account = self._account_arg(args)
         if action != "create":
             ref = self.open_ref(args.get("event") or "", here.instance)
-            target = self.find(ref)
+            target = self.find(ref, account)
+            if action == "rsvp" and not account:             # answered through the account invited
+                guest = [x for x in target.get("copies") or [] if x.get("guest")]
+                if guest and not any(x["account"] == target["account"] for x in guest):
+                    target = self.find(ref, guest[0]["account"])
             p.update({"target": target["id"], "target_title": target["title"], "target_start": target["start"],
-                      "target_end": target["end"], "target_all_day": target["all_day"], "cal": target["cal"]})
+                      "target_end": target["end"], "target_all_day": target["all_day"], "cal": target["cal"],
+                      "account": target["account"]})
         if action == "rsvp":
             r = str(args.get("response") or "").lower()
             r = {"yes": "accepted", "no": "declined", "maybe": "tentative", "decline": "declined",
@@ -702,11 +768,13 @@ class Assist:
             if action == "create":
                 cal = str(args.get("calendar") or "")
                 if cal:
-                    got = [c["id"] for c in self.calendars() if cal.lower() in (c["id"].lower(), c["name"].lower())]
-                    if not got:
-                        raise Invalid(f"{cal}: no such calendar")
-                    cal = got[0]
-                p["cal"] = cal or self.primary()
+                    cal = self.calendar_of(cal, account, writable=True)["id"]
+                elif account:
+                    cal = self.primary(account)
+                p["cal"] = cal or self.default_cal()
+                if not p["cal"]:
+                    raise Refused("Calendar has no calendar to add events to: no account is signed in")
+                p["account"] = split(p["cal"])[0]
                 fields.setdefault("title", "")
             if action == "change" and not fields:
                 raise Invalid("What to change: start/end, title, location, description, guests or video")
@@ -720,8 +788,13 @@ class Assist:
                                                  "title": self.proposal_title(rec)}, caller.channel)
         self.tell_panels({"kind": "proposals"})
         what = {"create": "a new event", "change": "a change", "delete": "a deletion", "rsvp": "an answer"}[action]
-        return (f"Proposal {rec['id']} ({what}: \"{self.proposal_title(rec)}\") is in the Calendar panel for the user. "
-                "Nothing was written to the calendar and no invitation went out: the user accepts, edits or "
+        where = ""
+        cal = next((c for c in self.calendars() if c["id"] == p.get("cal")), None)
+        if cal is not None:
+            where = (f", in the calendar \"{cal['name']}\" of {cal['account']}" if action == "create"
+                     else f", through the account {cal['account']}") if self.multi() or action == "create" else ""
+        return (f"Proposal {rec['id']} ({what}: \"{self.proposal_title(rec)}\"{where}) is in the Calendar panel for the "
+                "user. Nothing was written to the calendar and no invitation went out: the user accepts, edits or "
                 "discards it, and you will be told which.")
 
     def proposal_title(self, p: dict) -> str:
@@ -807,14 +880,17 @@ class Assist:
 
     def write_proposal(self, p: dict) -> Optional[dict]:
         f = dict(p.get("fields") or {})
+        account = p.get("account") or split(p.get("cal") or "")[0] or None
+        if account and account not in self.accts:
+            raise Refused(f"{account} isn't in Calendar any more: discard this suggestion")
         if p["action"] == "create":
             return self.create(p.get("cal") or "", _event_ask(f))
         if p["action"] == "change":
-            return self.update(p["cal"], p["target"], _event_ask(f), p.get("scope") or "this")
+            return self.update(p["target"], _event_ask(f), p.get("scope") or "this", account)
         if p["action"] == "rsvp":
-            return self.rsvp(p["target"], p["response"], p.get("scope") or "this")
-        occ = self.find(p["target"])
-        self.delete(p["target"], p.get("scope") or "this", wait=0)
+            return self.rsvp(p["target"], p["response"], p.get("scope") or "this", account)
+        occ = self.find(p["target"], account)
+        self.delete(p["target"], p.get("scope") or "this", wait=0, account=account)
         return occ
 
     def _tell_proposer(self, p: dict, text: str) -> None:

@@ -1,10 +1,17 @@
-"""Calendar's backend core: the connection to the provider, the sync, what the panel and agents read (occurrences
-expanded from the cache), and the writes the user makes. The agents' side (asks of its own agent, proposals, notes,
-telling) is in assist.py; the routes and tools are registered in backend.py."""
+"""Calendar's backend core: the user's accounts -- any number of Google accounts, each signed in with the same OAuth
+client (kept once) and a token of its own, each syncing and reconnecting on its own, so one expiring or offline never
+stops the others -- the sync, what the panel and agents read (occurrences expanded from the cache: every account's
+shown calendars in one grid, an event two accounts share drawn once and marked with both), and the writes the user
+makes, each through the account its calendar belongs to. The agents' side (asks of its own agent, proposals, notes,
+telling) is in assist.py; the routes and tools are registered in backend.py.
+
+A calendar is keyed "<account>|<calendar id>" (ckey): two accounts may hold a calendar of the same id. The one
+account kept before there could be several becomes the first account on the first start (Core._migrate)."""
 
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -24,22 +31,60 @@ SYNC_EVERY = 30.0          # seconds between syncs while the platform runs
 HISTORY_DAYS = 365         # how far back a calendar is fetched the first time
 UNDO_WAIT = 6.0            # seconds a deletion waits, so Undo can take it back
 WRITTEN_FOR = 180.0        # seconds an event the user wrote here isn't told to agents as someone else's change
+SEP = "|"                  # between an account and a calendar's id, in a calendar's key
+PENDING = "new:"           # an account signed in whose address isn't known yet (offline): its key until it is
+TOKEN_KEYS = ("token", "refresh_token", "expiry", "scopes")
 COLORS = {"1": "#7986cb", "2": "#33b679", "3": "#8e24aa", "4": "#e67c73", "5": "#f6bf26", "6": "#f4511e",
           "7": "#039be5", "8": "#616161", "9": "#3f51b5", "10": "#0b8043", "11": "#d50000"}
 COLOR_NAMES = {"1": "Lavender", "2": "Sage", "3": "Grape", "4": "Flamingo", "5": "Banana", "6": "Tangerine",
                "7": "Peacock", "8": "Graphite", "9": "Blueberry", "10": "Basil", "11": "Tomato"}
+ACCOUNT_COLORS = ["#1a73e8", "#0b8043", "#8e24aa", "#e8710a", "#d81b60", "#3f51b5", "#00897b", "#616161"]
 DEFAULTS = {
-    "week_start": None,            # None: the account's (Google's setting)
+    "week_start": None,            # None: the first account's (Google's setting)
     "work_start": "09:00", "work_end": "17:00", "work_days": [1, 2, 3, 4, 5],   # 0 = Sunday
     "default_length": 30, "default_reminder": 10,
     "timezone": "", "second_tz": "",
     "ai_quick_add": True, "ai_find_time": True, "ai_brief": True, "ai_prep": True, "ai_proposals": True,
     "brief_time": "07:30", "tell_agents": "changes", "notify_system": True,
-    "shown": {},                   # calendar id -> shown (else the calendar list's `selected`)
+    "shown": {},                   # calendar key -> shown (else the calendar list's `selected`)
+    "default_account": "",         # where new events go: an account's address, or "" for the account last used
+    "default_calendar": "",        # a calendar's key in that account, or "" for its primary calendar
 }
 TELL = ("changes", "none")
 VIDEO = re.compile(r"https://(?:[\w-]+\.)?(?:meet\.google\.com|zoom\.us|teams\.microsoft\.com|webex\.com|"
                    r"whereby\.com)/[^\s<>\"')]+", re.I)
+
+
+def ckey(account: str, cal: str) -> str:
+    """A calendar's key: its account and its id."""
+    return f"{account}{SEP}{cal}"
+
+
+def split(key: str) -> Tuple[str, str]:
+    """A calendar's key -> (its account, its id)."""
+    a, _, c = str(key or "").partition(SEP)
+    return a, c
+
+
+class Account:
+    """One signed-in account: who (`info`: email, name, label, color, timezone, week_start, last_sync), its provider,
+    and its connection's state: off | connecting | connected | offline | expired | error."""
+
+    def __init__(self, email: str, info: dict):
+        self.email = email
+        self.info = {**info, "email": email}
+        self.pv: Optional[Provider] = None
+        self.status = "off"
+        self.error = ""
+        self.sync_lock = threading.Lock()
+
+    @property
+    def last_sync(self) -> float:
+        return float(self.info.get("last_sync") or 0)
+
+    def said(self) -> str:
+        """How the account is named to the user and agents: its label, else its address."""
+        return self.info.get("label") or self.email
 
 
 class Core:
@@ -51,24 +96,170 @@ class Core:
         self.store = Store(os.path.join(self.folder, "calendar.db"))
         self.kind = providers.chosen()
         self._make = make_provider
-        self.pv: Optional[Provider] = None
-        self.status = "off"        # off | signing-in | connecting | connected | offline | expired | error
-        self.error = ""
-        self.account: Dict = self.store.get("account") or {}
-        self.last_sync = float(self.store.get("last_sync") or 0)
         self._lock = threading.RLock()
-        self._sync_lock = threading.Lock()
         self._stop = threading.Event()
         self._loop: Optional[threading.Thread] = None
         self._signin: Optional[SignIn] = None
+        self.signing = False                 # a sign-in waiting for Google
+        self.signin_error = ""
         self._deletes: Dict[str, threading.Timer] = {}
         self._written: Dict[str, float] = {}
+        self._migrate()
+        self.accts: Dict[str, Account] = {}
+        for info in self.store.get("accounts") or []:
+            if info.get("email"):
+                self.accts[info["email"]] = Account(info["email"], info)
+        if self.kind == "sample":
+            self._seed_sample()
         self._synced_once: set = set(self.store.get("synced_cals") or [])
+
+    # -- the accounts
+
+    def first(self) -> Optional[Account]:
+        return next(iter(self.accts.values()), None)
+
+    @property
+    def account(self) -> dict:
+        """The first account's details: its time zone and week start are the calendar's, unless set."""
+        a = self.first()
+        return a.info if a else {}
+
+    def mine(self) -> set:
+        """The user's own addresses: every account's."""
+        return {e.lower() for e in self.accts if not e.startswith(PENDING)}
+
+    def multi(self) -> bool:
+        return len(self.accts) > 1
+
+    def acct(self, email: str) -> Account:
+        """An account by its address. NotFound: none."""
+        email = str(email or "").strip()
+        got = self.accts.get(email) or next((a for e, a in self.accts.items() if e.lower() == email.lower()), None)
+        if got is None:
+            raise NotFound(f"{email or '(none)'}: not one of the user's accounts "
+                           f"({', '.join(self.accts) or 'none signed in'})")
+        return got
+
+    def order(self, email: str) -> int:
+        return next((i for i, e in enumerate(self.accts) if e == email), len(self.accts))
+
+    def said_account(self, email: str) -> str:
+        a = self.accts.get(email)
+        return a.said() if a else email
+
+    def live(self) -> bool:
+        """Whether any account is connected (or being connected)."""
+        return any(a.pv is not None for a in self.accts.values())
+
+    @property
+    def status(self) -> str:
+        """The connection's state, all accounts together: connected if any is."""
+        if not self.accts:
+            return "signing-in" if self.signing else "off"
+        states = [a.status for a in self.accts.values()]
+        for s in ("connected", "connecting"):
+            if s in states:
+                return s
+        return states[0]
+
+    @property
+    def error(self) -> str:
+        return next((a.error for a in self.accts.values() if a.error), "") or self.signin_error
+
+    @property
+    def last_sync(self) -> float:
+        return max([a.last_sync for a in self.accts.values()] or [0])
+
+    def _save_accounts(self) -> None:
+        self.store.put("accounts", [a.info for a in self.accts.values()])
+
+    def _next_color(self) -> str:
+        used = {a.info.get("color") for a in self.accts.values()}
+        return next((c for c in ACCOUNT_COLORS if c not in used), ACCOUNT_COLORS[len(self.accts) % len(ACCOUNT_COLORS)])
+
+    def _add_account(self, email: str, info: Optional[dict] = None) -> Account:
+        a = self.accts.get(email)
+        if a is None:
+            a = Account(email, {"label": "", "color": self._next_color(), "added": time.time(), **(info or {})})
+            self.accts[email] = a
+            self._save_accounts()
+        return a
+
+    def accounts_shown(self) -> List[dict]:
+        """The accounts as the panel shows them, in order."""
+        default = self.default_account()
+        out = []
+        for a in self.accts.values():
+            out.append({"email": a.email, "name": a.info.get("name") or "", "label": a.info.get("label") or "",
+                        "said": a.said(), "color": a.info.get("color") or ACCOUNT_COLORS[0], "status": a.status,
+                        "error": a.error, "last_sync": a.last_sync, "primary": self.primary(a.email),
+                        "default": a.email == default, "pending": a.email.startswith(PENDING)})
+        return out
+
+    def set_account(self, email: str, label=None, color=None) -> dict:
+        """An account's name (as the user calls it: "Work") and colour set."""
+        a = self.acct(email)
+        if label is not None:
+            label = " ".join(str(label).split())[:40]
+            a.info["label"] = label
+        if color is not None:
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(color)):
+                raise Invalid("color: #rrggbb")
+            a.info["color"] = str(color).lower()
+        self._save_accounts()
+        self.tell_panels({"kind": "accounts"})
+        return next(x for x in self.accounts_shown() if x["email"] == a.email)
+
+    def _migrate(self) -> None:
+        """The data of the one account kept before there could be several, carried over as the first account: its
+        sign-in (credentials.json), its cache keyed under its address, the calendars shown, proposals' calendars."""
+        if int(self.store.get("schema") or 1) >= 2:
+            return
+        old = self.store.get("account") or {}
+        email = str(old.get("email") or "")
+        creds = self._read_creds()
+        accounts: List[dict] = []
+        if creds.get("refresh_token"):
+            key = email or PENDING + os.urandom(4).hex()
+            self._write_creds({"client": creds.get("client"), "home": creds.get("home"),
+                               "accounts": {key: {k: creds.get(k) for k in TOKEN_KEYS}}})
+            if not email:
+                accounts.append({"email": key, "label": "", "color": ACCOUNT_COLORS[0]})
+        if email:
+            accounts.insert(0, {"email": email, "name": old.get("name") or "", "timezone": old.get("timezone") or "",
+                                "week_start": old.get("week_start") or 0, "label": "", "color": ACCOUNT_COLORS[0],
+                                "last_sync": float(self.store.get("last_sync") or 0)})
+            self.store.rekey(email)
+            self.store.put("synced_cals", [ckey(email, c) for c in self.store.get("synced_cals") or [] if SEP not in c])
+            s = dict(self.store.get("settings") or {})
+            if s.get("shown"):
+                s["shown"] = {(k if SEP in k else ckey(email, k)): v for k, v in s["shown"].items()}
+                self.store.put("settings", s)
+            for p in self.store.all_proposals():
+                if p.get("cal") and SEP not in p["cal"]:
+                    p["cal"] = ckey(email, p["cal"])
+                    p["account"] = email
+                    self.store.put_proposal(p)
+        else:
+            self.store.clear()                               # (nothing to key it by: fetched again)
+        self.store.put("accounts", accounts)
+        self.store.put("schema", 2)
+
+    def _seed_sample(self) -> None:
+        """The sample provider's two made-up accounts, work and personal, added once (the user may remove them)."""
+        if self.store.get("sample_seeded"):
+            return
+        from galaxia_calendar.sample import ACCOUNTS
+        for email, about in list(ACCOUNTS.items())[:2]:
+            if email not in self.accts:
+                self._add_account(email, {"label": about["label"]})
+        self.store.put("sample_seeded", True)
 
     # -- running
 
     def start(self) -> None:
-        self.connect_kept()
+        for a in list(self.accts.values()):
+            self.connect(a)
         self._loop = threading.Thread(target=self._looping, name="calendar-sync", daemon=True)
         self._loop.start()
 
@@ -78,19 +269,22 @@ class Core:
             t.cancel()
         if self._signin:
             self._signin.cancel()
-        if self.pv:
-            self.pv.close()
+        for a in list(self.accts.values()):
+            if a.pv:
+                a.pv.close()
         self.store.close()
 
     def _looping(self) -> None:
-        while not self._stop.wait(SYNC_EVERY if self.pv else 5.0):
+        while not self._stop.wait(SYNC_EVERY if self.live() else 5.0):
             self.tick()
 
     def tick(self) -> None:
-        """One round: synced, reminders and the daily brief looked at (the loop's, and the "tick" schedule's)."""
-        if self.pv is None and self.status in ("offline", "connecting") and self.kind == "google":
-            self.connect_kept()
-        if self.pv is not None:
+        """One round: each account reconnected if it was offline, synced; reminders and the daily brief looked at
+        (the loop's, and the "tick" schedule's)."""
+        for a in list(self.accts.values()):
+            if a.pv is None and a.status in ("offline", "connecting") and self.kind == "google":
+                self.connect(a)
+        if self.live():
             self.sync(wait=False)
         try:
             self.remind()
@@ -153,101 +347,158 @@ class Core:
                 if not isinstance(v, dict):
                     raise Invalid("shown: {calendar: true or false}")
                 v = {**(s.get("shown") or {}), **{str(a): bool(b) for a, b in v.items()}}
+            if k == "default_account":
+                v = str(v or "")
+                if v:
+                    v = self.acct(v).email
+                if v != (s.get("default_account") or ""):
+                    s["default_calendar"] = ""               # (another account: its own primary, unless picked)
+            if k == "default_calendar":
+                v = str(v or "")
+                if v:
+                    c = self.store.calendar(v)
+                    if c is None or c.get("accessRole") not in ("owner", "writer"):
+                        raise Invalid(f"{v}: not a calendar you can add events to")
+                    want = ask.get("default_account", s.get("default_account") or "")
+                    if want and split(v)[0] != want:
+                        raise Invalid("default_calendar: a calendar of the default account")
+                    if not want:
+                        s["default_account"] = split(v)[0]
             s[k] = v
         self.store.put("settings", s)
         self.tell_panels({"kind": "settings", "settings": self.settings()})
         return self.settings()
 
-    # -- the connection
+    # -- the connection: one client, a token per account
 
     def setup(self) -> dict:
+        creds = self._read_creds()
         return {"status": self.status, "error": self.error, "provider": self.kind,
-                "account": self.account.get("email", ""), "name": self.account.get("name", ""),
-                "last_sync": self.last_sync,
-                "has_client": bool((self._saved() or {}).get("client") or self.store.get("client"))}
+                "account": next(iter(self.accts), ""), "name": self.account.get("name", ""),
+                "accounts": len(self.accts), "last_sync": self.last_sync, "signing": self.signing,
+                "signin_error": self.signin_error,
+                "has_client": bool(creds.get("client") or self.store.get("client"))}
 
-    def _saved(self) -> Optional[dict]:
+    def _read_creds(self) -> dict:
         try:
             with open(os.path.join(self.folder, CREDENTIALS), encoding="utf-8") as f:
                 got = json.load(f)
-            return got if isinstance(got, dict) else None
+            return got if isinstance(got, dict) else {}
         except (OSError, ValueError):
-            return None
+            return {}
 
-    def _save(self, saved: dict) -> None:
+    def _write_creds(self, creds: dict) -> None:
         path = os.path.join(self.folder, CREDENTIALS)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(saved, f)
-        os.chmod(path, 0o600)
+        with self._lock:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(creds, f)
+            os.chmod(path, 0o600)
 
-    def _set_status(self, status: str, error: str = "") -> None:
-        changed = (status, error) != (self.status, self.error)
-        self.status, self.error = status, error
+    def _token(self, email: str) -> Optional[dict]:
+        """An account's kept sign-in, as the provider takes it: {client, token, refresh_token, expiry, scopes}."""
+        creds = self._read_creds()
+        tok = (creds.get("accounts") or {}).get(email)
+        if not tok or not creds.get("client"):
+            return None
+        return {"client": creds["client"], **tok}
+
+    def _keep_token(self, email: str, creds_obj) -> None:
+        with self._lock:
+            c = self._read_creds()
+            tok = (c.get("accounts") or {}).get(email)
+            if tok is not None:
+                tok.update({"token": creds_obj.token,
+                            "expiry": creds_obj.expiry.isoformat() + "Z" if creds_obj.expiry else None})
+                self._write_creds(c)
+
+    def _set_status(self, a: Account, status: str, error: str = "") -> None:
+        changed = (status, error) != (a.status, a.error)
+        a.status, a.error = status, error
         if changed:
-            self.tell_panels({"kind": "status", "setup": self.setup()})
+            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
 
-    def _provider(self, saved: Optional[dict]) -> Provider:
+    def _provider(self, email: str, saved: Optional[dict], keep: bool = True) -> Provider:
         if self._make is not None:
-            return self._make(self.kind, saved or {})
+            return self._make(self.kind, {**(saved or {}), "email": email})
         if self.kind == "sample":
             from galaxia_calendar.sample import Sample
-            return Sample(self.folder)
+            return Sample(self.folder, email)
         from galaxia_calendar.google import Google, credentials_of
+        return Google(credentials_of(saved), on_token=(lambda cr: self._keep_token(email, cr)) if keep else None)
 
-        def kept(creds) -> None:
-            s = self._saved() or {}
-            if s:
-                s.update({"token": creds.token,
-                          "expiry": creds.expiry.isoformat() + "Z" if creds.expiry else None})
-                self._save(s)
-        return Google(credentials_of(saved), on_token=kept)
-
-    def connect_kept(self) -> None:
-        """Connected with what is kept: the sample, or the saved Google sign-in (none: off)."""
-        saved = self._saved() if self.kind == "google" else {}
-        if self.kind == "google" and not (saved and saved.get("refresh_token")):
-            self._set_status("off")
-            return
+    def connect(self, a: Account) -> None:
+        """Account `a` connected with what is kept: its token (Google), or the sample. Each account on its own."""
+        saved = None
+        if self.kind == "google":
+            saved = self._token(a.email)
+            if not saved or not saved.get("refresh_token"):
+                self._set_status(a, "expired", "Sign in to this account again")
+                return
         try:
-            pv = self._provider(saved)
+            pv = self._provider(a.email, saved)
         except Exception as exc:  # noqa: BLE001 - shown
-            self._set_status("error", str(exc))
+            self._set_status(a, "error", str(exc))
             return
         with self._lock:
-            old, self.pv = self.pv, pv
+            old, a.pv = a.pv, pv
         if old is not None and old is not pv:
             old.close()
-        self._set_status("connecting")
-        threading.Thread(target=self._first_sync, name="calendar-connect", daemon=True).start()
+        self._set_status(a, "connecting")
+        threading.Thread(target=self._first_sync, args=(a,), name="calendar-connect", daemon=True).start()
 
-    def _first_sync(self) -> None:
+    def connect_kept(self) -> None:
+        for a in list(self.accts.values()):
+            self.connect(a)
+
+    def _first_sync(self, a: Account) -> None:
+        pv = a.pv
+        if pv is None or self._stop.is_set():
+            return
         try:
-            acct = self.pv.account()
+            got = pv.account()
         except AuthError as exc:
-            self._set_status("expired", str(exc))
+            self._set_status(a, "expired", str(exc))
             return
         except OfflineError as exc:
-            self._set_status("offline", str(exc))
+            self._set_status(a, "offline", str(exc))
             return
         except (ProviderError, AttributeError) as exc:
-            self._set_status("error", str(exc))
+            self._set_status(a, "error", str(exc))
             return
-        if self.account.get("email") and acct.get("email") != self.account.get("email"):
-            self.store.clear()                              # another account: the old one's cache let go
-            self._synced_once = set()
-            self.store.put("synced_cals", [])
-        self.account = acct
-        self.store.put("account", acct)
-        self.sync()
+        email = got.get("email") or a.email
+        if a.email.startswith(PENDING) and email and not email.startswith(PENDING):
+            a = self._rename(a, email)
+        a.info.update({k: got[k] for k in ("name", "timezone", "week_start") if k in got})
+        self._save_accounts()
+        self.sync(email=a.email)
 
-    def sign_in(self, client) -> dict:
-        """The user's OAuth client JSON, checked and kept -> {url}: the consent page to open; the sign-in finishes
-        when Google sends the browser back to the backend's listener."""
+    def _rename(self, a: Account, email: str) -> Account:
+        """An account signed in while its address wasn't known (its PENDING key) put under its address."""
+        with self._lock:
+            c = self._read_creds()
+            accts = c.get("accounts") or {}
+            if a.email in accts:
+                accts[email] = accts.pop(a.email)
+                self._write_creds(c)
+            if email in self.accts and self.accts[email] is not a:        # (signed in already: the new token wins)
+                other = self.accts[email]
+                if other.pv:
+                    other.pv.close()
+            self.accts = {(email if k == a.email else k): v for k, v in self.accts.items() if k != email or v is a}
+            a.email = email
+            a.info["email"] = email
+            self._save_accounts()
+        return a
+
+    def sign_in(self, client, hint: str = "") -> dict:
+        """An account added (or signed in again: `hint`, its address): the user's OAuth client JSON (none: the one
+        kept), checked and kept -> {url}: the consent page to open; the sign-in finishes when Google sends the browser
+        back to the backend's listener. The sample provider: its next made-up account added -> {added}."""
         if self.kind != "google":
-            raise Refused("The sample calendar needs no sign-in.")
-        if not client:                                       # signing in again: the client kept
-            client = (self._saved() or {}).get("client") or self.store.get("client")
+            return self._add_sample()
+        if not client:                                       # another account, or again: the client kept
+            client = self._read_creds().get("client") or self.store.get("client")
             if not client:
                 raise Invalid("Paste your OAuth client's JSON first.")
         if isinstance(client, str):
@@ -262,36 +513,105 @@ class Core:
         from galaxia_calendar.google import SCOPES
         if self._signin:
             self._signin.cancel()
-        self._signin = SignIn(client, SCOPES, self._signed_in)
+        self._signin = SignIn(client, SCOPES, self._signed_in, hint=str(hint or ""))
         url = self._signin.start()
         self.store.put("client", client)
-        self._set_status("signing-in")
+        self.signing, self.signin_error = True, ""
+        self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
         return {"url": url}
 
+    def cancel_sign_in(self) -> dict:
+        if self._signin:
+            self._signin.cancel()
+            self._signin = None
+        self.signing = False
+        self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+        return self.setup()
+
     def _signed_in(self, saved: Optional[dict], error: str) -> None:
+        self.signing = False
         if saved is None:
-            self._set_status("expired" if self._saved() else "off", error)
+            self.signin_error = error
+            self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
             return
-        self._save({**saved, "home": os.path.realpath(self.galaxia.data.home())})
-        self.connect_kept()
+        self.signin_error = ""
+        email = ""
+        try:                                                 # whose sign-in it is
+            pv = self._provider("", saved, keep=False)
+            try:
+                email = pv.account().get("email") or ""
+            finally:
+                pv.close()
+        except (ProviderError, AttributeError):
+            email = ""
+        email = email or PENDING + os.urandom(4).hex()
+        with self._lock:
+            c = self._read_creds()
+            c["client"] = saved["client"]
+            c["home"] = os.path.realpath(self.galaxia.data.home())
+            c.setdefault("accounts", {})[email] = {k: saved.get(k) for k in TOKEN_KEYS}
+            self._write_creds(c)
+        a = self._add_account(email)
+        self.connect(a)
+        self.tell_panels({"kind": "accounts"})
+
+    def _add_sample(self) -> dict:
+        from galaxia_calendar.sample import ACCOUNTS
+        email = next((e for e in ACCOUNTS if e not in self.accts), "")
+        if not email:
+            raise Refused("Every sample account is added already.")
+        a = self._add_account(email, {"label": ACCOUNTS[email]["label"]})
+        self.connect(a)
+        self.tell_panels({"kind": "accounts"})
+        return {"added": email}
+
+    def remove_account(self, email: str) -> dict:
+        """An account removed: its sign-in and its cache deleted (the last one: the client too). Its calendars leave
+        the grid; the others go on as they were."""
+        a = self.acct(email)
+        with self._lock:
+            self.accts.pop(a.email, None)
+        if a.pv:
+            a.pv.close()
+            a.pv = None
+        with self._lock:
+            c = self._read_creds()
+            (c.get("accounts") or {}).pop(a.email, None)
+            if c.get("accounts"):
+                self._write_creds(c)
+            else:
+                try:
+                    os.remove(os.path.join(self.folder, CREDENTIALS))
+                except OSError:
+                    pass
+                self.store.put("client", None)
+        self.store.remove_account(a.email)
+        pre = a.email + SEP
+        self._synced_once = {k for k in self._synced_once if not k.startswith(pre)}
+        self.store.put("synced_cals", sorted(self._synced_once))
+        s = dict(self.store.get("settings") or {})
+        s["shown"] = {k: v for k, v in (s.get("shown") or {}).items() if not k.startswith(pre)}
+        if s.get("default_account") == a.email:
+            s["default_account"] = ""
+        if str(s.get("default_calendar") or "").startswith(pre):
+            s["default_calendar"] = ""
+        self.store.put("settings", s)
+        if self.store.get("last_used") == a.email:
+            self.store.put("last_used", None)
+        self._save_accounts()
+        self.tell_panels({"kind": "status", "setup": self.setup(), "accounts": self.accounts_shown()})
+        self.tell_panels({"kind": "changed"})
+        return self.setup()
 
     def disconnect(self) -> dict:
-        with self._lock:
-            pv, self.pv = self.pv, None
-        if pv:
-            pv.close()
+        """Every account removed."""
+        for email in list(self.accts):
+            self.remove_account(email)
         try:
             os.remove(os.path.join(self.folder, CREDENTIALS))
         except OSError:
             pass
-        self.store.clear()
         self.store.put("client", None)
-        self.account, self.last_sync = {}, 0
-        self.store.put("account", None)
-        self._synced_once = set()
-        self.store.put("synced_cals", [])
-        self._set_status("off")
-        self.tell_panels({"kind": "changed"})
         return self.setup()
 
     # -- the sync
@@ -314,21 +634,36 @@ class Core:
             return 0, 1
         return ms(moment(e["start"], tz)), ms(moment(e.get("end") or e["start"], tz))
 
-    def sync(self, wait: bool = True) -> bool:
-        """The calendars and their events read again (only what changed, by sync token) -> whether it worked. One
-        sync at a time: `wait` for one running to end first (else skipped)."""
-        pv = self.pv
-        if pv is None or not self._sync_lock.acquire(timeout=60 if wait else 0):
-            return False
+    def sync(self, wait: bool = True, email: Optional[str] = None) -> bool:
+        """Each account's calendars and their events read again (only what changed, by sync token), each on its own:
+        one failing leaves the others syncing -> whether every account tried worked. One sync of an account at a
+        time: `wait` for one running to end first (else skipped)."""
+        tried, ok, changed = False, True, False
+        for a in list(self.accts.values()):
+            if (email and a.email != email) or a.pv is None:
+                continue
+            tried = True
+            worked, ch = self._sync_account(a, wait)
+            ok = ok and bool(worked)
+            changed = changed or ch
+        if tried:
+            self.tell_panels({"kind": "synced", "at": self.last_sync, **({"changed": True} if changed else {})})
+        return tried and ok
+
+    def _sync_account(self, a: Account, wait: bool) -> Tuple[Optional[bool], bool]:
+        pv = a.pv
+        if pv is None or self._stop.is_set() or not a.sync_lock.acquire(timeout=60 if wait else 0):
+            return None, False
         changed_any = False
         try:
             cals = pv.calendars()
-            self.store.put_calendars(cals)
+            self.store.put_calendars(a.email, cals)
             since = ms(datetime.fromtimestamp(time.time(), UTC) - timedelta(days=HISTORY_DAYS))
             for c in cals:
                 if c.get("accessRole") == "freeBusyReader":
                     continue
-                token = self.store.sync_token(c["id"])
+                key = ckey(a.email, c["id"])
+                token = self.store.sync_token(key)
                 try:
                     items, nxt = pv.changes(c["id"], token, since)
                     full = token is None
@@ -336,51 +671,93 @@ class Core:
                     items, nxt = pv.changes(c["id"], None, since)
                     full = True
                 if items or full:
-                    first = c["id"] not in self._synced_once
-                    if not first:
-                        self.changed_by_others(c, items)
-                    self.store.put_events(c["id"], items, self._spans, replace=full)
+                    if key in self._synced_once:
+                        self.changed_by_others(a, key, items)
+                    self.store.put_events(key, items, self._spans, replace=full)
                     changed_any = changed_any or bool(items) or full
-                self.store.set_sync(c["id"], nxt)
-                if c["id"] not in self._synced_once:
-                    self._synced_once.add(c["id"])
+                self.store.set_sync(key, nxt)
+                if key not in self._synced_once:
+                    self._synced_once.add(key)
                     self.store.put("synced_cals", sorted(self._synced_once))
-            self.last_sync = time.time()
-            self.store.put("last_sync", self.last_sync)
-            self._set_status("connected")
-            self.tell_panels({"kind": "synced", "at": self.last_sync, **({"changed": True} if changed_any else {})})
-            return True
+            a.info["last_sync"] = time.time()
+            self._save_accounts()
+            self._set_status(a, "connected")
+            return True, changed_any
         except AuthError as exc:
-            self._set_status("expired", str(exc))
+            self._set_status(a, "expired", str(exc))
         except OfflineError as exc:
-            self._set_status("offline", str(exc))
+            self._set_status(a, "offline", str(exc))
         except ProviderError as exc:
-            self._set_status("error", str(exc))
+            self._set_status(a, "error", str(exc))
+        except sqlite3.ProgrammingError:
+            if not self._stop.is_set():                      # (the backend stopping: the cache closed under it)
+                raise
         finally:
-            self._sync_lock.release()
-        return False
+            a.sync_lock.release()
+        return False, changed_any
 
-    def changed_by_others(self, cal: dict, items: List[dict]) -> None:
+    def changed_by_others(self, a: Account, key: str, items: List[dict]) -> None:
         """Hook: events changed outside the app (assist.py tells agents and notifies invitations)."""
 
     # -- reading
 
-    def calendars(self) -> List[dict]:
+    def calendars(self, account: Optional[str] = None) -> List[dict]:
+        """Every account's calendars (or one's), account by account."""
         shown = self.settings()["shown"]
         out = []
-        for c in self.store.calendars():
-            out.append({"id": c["id"], "name": c.get("summaryOverride") or c.get("summary") or c["id"],
-                        "color": c.get("backgroundColor") or "#039be5", "fg": c.get("foregroundColor") or "#ffffff",
-                        "access": c.get("accessRole") or "reader", "primary": bool(c.get("primary")),
-                        "shown": bool(shown.get(c["id"], c.get("selected", True))),
-                        "writable": c.get("accessRole") in ("owner", "writer"),
-                        "reminders": [r.get("minutes") for r in c.get("defaultReminders") or []
-                                      if r.get("method") == "popup"]})
+        for a in self.accts.values():
+            if account and a.email != account:
+                continue
+            for c in self.store.calendars(a.email):
+                key = c["_key"]
+                out.append({"id": key, "cal_id": c["id"], "account": a.email,
+                            "name": c.get("summaryOverride") or c.get("summary") or c["id"],
+                            "color": c.get("backgroundColor") or "#039be5", "fg": c.get("foregroundColor") or "#ffffff",
+                            "access": c.get("accessRole") or "reader", "primary": bool(c.get("primary")),
+                            "shown": bool(shown.get(key, c.get("selected", True))),
+                            "writable": c.get("accessRole") in ("owner", "writer"),
+                            "reminders": [r.get("minutes") for r in c.get("defaultReminders") or []
+                                          if r.get("method") == "popup"]})
         return out
 
-    def primary(self) -> str:
-        cals = self.store.calendars()
-        return next((c["id"] for c in cals if c.get("primary")), cals[0]["id"] if cals else "")
+    def calendar_of(self, ref: str, account: Optional[str] = None, writable: bool = False) -> dict:
+        """A calendar an agent names: its key, its id, or its name (of `account` if given). Invalid: none."""
+        ref = str(ref or "").strip().lower()
+        cals = [c for c in self.calendars(account) if not writable or c["writable"]]
+        got = [c for c in cals if ref in (c["id"].lower(), c["cal_id"].lower(), c["name"].lower())]
+        if not got:
+            names = ", ".join(f"{c['name']} ({c['account']})" if self.multi() else c["name"] for c in cals)
+            raise Invalid(f"{ref}: no such calendar ({names})")
+        return got[0]
+
+    def primary(self, account: Optional[str] = None) -> str:
+        """The key of an account's primary calendar (default: the default account's)."""
+        email = account or self.default_account()
+        cals = self.store.calendars(email) if email else []
+        return next((c["_key"] for c in cals if c.get("primary")), cals[0]["_key"] if cals else "")
+
+    def default_account(self) -> str:
+        """Where new events go: the account set in settings, else the one last used, else the first."""
+        s = self.store.get("settings") or {}
+        for e in (s.get("default_account"), self.store.get("last_used")):
+            if e and e in self.accts:
+                return e
+        return next(iter(self.accts), "")
+
+    def default_cal(self) -> str:
+        """The calendar a new event goes to: the default calendar if set (and still writable), else the default
+        account's primary, else any calendar the user can write to."""
+        s = self.store.get("settings") or {}
+        want = s.get("default_calendar") or ""
+        acct = self.default_account()
+        if want and split(want)[0] == acct:
+            c = self.store.calendar(want)
+            if c and c.get("accessRole") in ("owner", "writer"):
+                return want
+        p = self.primary(acct)
+        if p:
+            return p
+        return next((c["id"] for c in self.calendars() if c["writable"]), "")
 
     def shown_ids(self) -> List[str]:
         return [c["id"] for c in self.calendars() if c["shown"]]
@@ -388,10 +765,10 @@ class Core:
     def occurrences(self, t0: datetime, t1: datetime, cals: Optional[List[str]] = None,
                     keep_cancelled: bool = False) -> List[dict]:
         """Every occurrence overlapping [t0, t1) in calendars `cals` (default: those shown), as `shown` gives each,
-        by start."""
+        by start; one event in several accounts' calendars drawn once (merged)."""
         cals = self.shown_ids() if cals is None else cals
         tz, a, b = self.tz(), ms(t0), ms(t1)
-        colors = {c["id"]: c for c in self.store.calendars()}
+        colors = {c["_key"]: c for c in self.store.calendars()}
         out = []
         for cal, e in self.store.singles(cals, a, b):
             if e.get("status") == "cancelled" and not keep_cancelled:
@@ -406,37 +783,81 @@ class Core:
                 if iid.rsplit("_", 1)[1] in taken:
                     continue
                 out.append(self.shown(cal, series, s, en, iid, colors.get(cal), series_id=series["id"]))
+        out = self.merged(out)
         out.sort(key=lambda o: (not o["all_day"], o["start"], -(o["end"] - o["start"]), o["title"]))
         return out
+
+    def _rank(self, o: dict) -> tuple:
+        """Which copy of a shared event stands for it: the organizer's own (writable) first, then one the user can
+        change, then the first account's."""
+        return (not (o["organizer"].get("self") and o["writable"]), not o["can_edit"], not o["writable"],
+                self.order(o["account"]))
+
+    def merged(self, occs: List[dict]) -> List[dict]:
+        """Occurrences with the copies of one event (the same event in two accounts' calendars, by its iCalUID and
+        start) drawn once: the copy that stands for it (_rank), marked with every account that has it."""
+        groups: Dict[tuple, List[dict]] = {}
+        order = []
+        for o in occs:
+            k = (o["uid"], o["original"] if o["original"] is not None else o["start"])
+            if k not in groups:
+                groups[k] = []
+                order.append(k)
+            groups[k].append(o)
+        out = []
+        for k in order:
+            g = groups[k]
+            out.append(self._joined(min(g, key=self._rank), g) if len(g) > 1 else g[0])
+        return out
+
+    def _joined(self, best: dict, copies: List[dict]) -> dict:
+        seen, accts, cs = set(), [], []
+        for o in sorted(copies, key=lambda o: self.order(o["account"])):
+            if (o["account"], o["cal"]) in seen:
+                continue
+            seen.add((o["account"], o["cal"]))
+            if o["account"] not in accts:
+                accts.append(o["account"])
+            cs += o["copies"]
+        return {**best, "accounts": accts, "copies": cs}
 
     def shown(self, cal: str, e: dict, start: datetime, end: datetime, iid: str, calendar: Optional[dict] = None,
               series_id: str = "") -> dict:
         """An occurrence as the panel and agents read it."""
         calendar = calendar or self.store.calendar(cal) or {}
+        account, cal_id = split(cal)
         all_day = is_all_day(e.get("start"))
         attendees = e.get("attendees") or []
-        me = next((a for a in attendees if a.get("self")), None)
+        me = next((a for a in attendees if a.get("self") or (a.get("email") or "").lower() == account.lower()), None)
         organizer = e.get("organizer") or {}
         series = series_id or e.get("recurringEventId") or ""
         rec = e.get("recurrence")
+        series_e = None
         if not rec and series:
-            s = self.store.event(cal, series)
-            rec = (s or {}).get("recurrence")
+            series_e = self.store.event(cal, series)
+            rec = (series_e or {}).get("recurrence")
         writable = calendar.get("accessRole") in ("owner", "writer")
         tz = self.tz()
+        rsvp = (me or {}).get("responseStatus") or ""
+        org_self = bool(organizer.get("self")) or (organizer.get("email") or "").lower() == account.lower()
+        uid = e.get("iCalUID") or (series_e or {}).get("iCalUID") or (series or e.get("id") or iid)
         return {
             "id": iid, "event": e.get("id") if not series_id else series_id, "series": series, "cal": cal,
+            "cal_id": cal_id, "account": account, "accounts": [account],
+            "copies": [{"account": account, "cal": cal, "rsvp": rsvp, "guest": bool(me) and not org_self}],
+            "uid": uid,
             "title": e.get("summary") or "", "start": ms(start), "end": ms(end), "all_day": all_day,
             "day0": start.astimezone(tz).date().isoformat() if not all_day else start.date().isoformat(),
             "day1": end.date().isoformat() if all_day else end.astimezone(tz).date().isoformat(),
             "location": e.get("location") or "", "description": e.get("description") or "",
             "attendees": [{"email": a.get("email", ""), "name": a.get("displayName") or "",
-                           "status": a.get("responseStatus") or "needsAction", "self": bool(a.get("self")),
+                           "status": a.get("responseStatus") or "needsAction",
+                           "self": bool(a.get("self")) or (a.get("email") or "").lower() == account.lower(),
                            "organizer": bool(a.get("organizer")), "optional": bool(a.get("optional")),
                            "resource": bool(a.get("resource"))} for a in attendees],
             "organizer": {"email": organizer.get("email", ""), "name": organizer.get("displayName") or "",
-                          "self": bool(organizer.get("self"))},
-            "rsvp": (me or {}).get("responseStatus") or "", "video": video_of(e),
+                          "self": org_self},
+            "rsvp": rsvp, "video": video_of(e),
             "recurrence": rec or [], "repeat": recur.describe({"recurrence": rec}) if rec else "",
             "reminders": e.get("reminders") or {"useDefault": True},
             "colorId": e.get("colorId") or "",
@@ -448,8 +869,8 @@ class Core:
             "guestsCanSeeOtherGuests": e.get("guestsCanSeeOtherGuests", True) is not False,
             "status": e.get("status") or "confirmed", "type": e.get("eventType") or "default",
             "link": e.get("htmlLink") or "", "tzid": (e.get("start") or {}).get("timeZone") or "",
-            "can_edit": writable and (bool(organizer.get("self")) or not organizer or bool(e.get("guestsCanModify"))
-                                      or organizer.get("email") == cal),
+            "can_edit": writable and (org_self or not organizer or bool(e.get("guestsCanModify"))
+                                      or organizer.get("email") == cal_id),
             "writable": writable,
             "original": self._original_ms(e, iid, series_id),
         }
@@ -467,18 +888,17 @@ class Core:
                 return None
         return None
 
-    def find(self, ref: str) -> dict:
-        """An occurrence (or single event) by its id -- an instance id <series>_<stamp>, an event id, a series id
-        (its next occurrence) -- as `shown` gives it. NotFound: none."""
-        ref = str(ref or "").strip()
-        if not ref:
-            raise Invalid("which event: its id")
-        got = self.store.find_event(ref)
+    def _copies(self, ref: str) -> List[dict]:
+        """Every copy of an occurrence (or single event) by its id -- an instance id <series>_<stamp>, an event id, a
+        series id (its next occurrence) -- one per calendar holding it, as `shown` gives each."""
         tz = self.tz()
-        if got is not None:
-            cal, e = got
+        got = self.store.find_events(ref)
+        out = []
+        cancelled = False
+        for cal, e in got:
             if e.get("status") == "cancelled":
-                raise NotFound(f"{ref}: that event was cancelled")
+                cancelled = True
+                continue
             if e.get("recurrence"):
                 now = datetime.fromtimestamp(time.time(), UTC)
                 occ = recur.expand(e, now - timedelta(hours=12), now + timedelta(days=400), tz) or \
@@ -487,13 +907,14 @@ class Core:
                 occ = [o for o in occ if o[0].rsplit("_", 1)[1] not in taken] or occ
                 if occ:
                     iid, s, en = occ[0]
-                    return self.shown(cal, e, s, en, iid, series_id=e["id"])
-            return self.shown(cal, e, moment(e["start"], tz), moment(e.get("end") or e["start"], tz), e["id"])
-        if "_" in ref:
+                    out.append(self.shown(cal, e, s, en, iid, series_id=e["id"]))
+                    continue
+            out.append(self.shown(cal, e, moment(e["start"], tz), moment(e.get("end") or e["start"], tz), e["id"]))
+        if not out and not got and "_" in ref:
             sid, stamp = ref.rsplit("_", 1)
-            got = self.store.find_event(sid)
-            if got and got[1].get("recurrence"):
-                cal, e = got
+            for cal, e in self.store.find_events(sid):
+                if not e.get("recurrence"):
+                    continue
                 try:
                     if "T" in stamp:
                         at = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
@@ -503,8 +924,28 @@ class Core:
                     raise NotFound(f"{ref}: no such event") from None
                 for iid, s, en in recur.expand(e, at - timedelta(minutes=1), at + timedelta(days=2), tz):
                     if iid == ref:
-                        return self.shown(cal, e, s, en, iid, series_id=sid)
-        raise NotFound(f"{ref}: no such event in the calendar")
+                        out.append(self.shown(cal, e, s, en, iid, series_id=sid))
+        if not out and cancelled:
+            raise NotFound(f"{ref}: that event was cancelled")
+        return out
+
+    def find(self, ref: str, account: Optional[str] = None) -> dict:
+        """An occurrence (or single event) by its id, as `shown` gives it: the copy that stands for it (of `account`,
+        if given), marked with every account that has it. NotFound: none."""
+        ref = str(ref or "").strip()
+        if not ref:
+            raise Invalid("which event: its id")
+        occs = self._copies(ref)
+        if not occs:
+            raise NotFound(f"{ref}: no such event in the calendar")
+        pick = occs
+        if account:
+            email = self.acct(account).email
+            pick = [o for o in occs if o["account"] == email]
+            if not pick:
+                raise NotFound(f"{ref}: not in the calendars of {email}")
+        best = min(pick, key=self._rank)
+        return self._joined(best, occs) if len(occs) > 1 else best
 
     def search(self, q: str, limit: int = 50) -> List[dict]:
         """Events whose title, place, description or guests hold every word of `q`: each series once (its next
@@ -524,12 +965,13 @@ class Core:
                 continue
             if e.get("recurrence"):
                 try:
-                    o = self.find(e["id"])
+                    o = self.find(e["id"], split(cal)[0])
                 except NotFound:
                     continue
             else:
                 o = self.shown(cal, e, moment(e["start"], tz), moment(e.get("end") or e["start"], tz), e["id"])
             hits.append(o)
+        hits = self.merged(hits)
         n = ms(now)
         hits.sort(key=lambda o: (o["end"] < n, o["start"] if o["end"] >= n else -o["start"]))
         return hits[:limit]
@@ -537,11 +979,11 @@ class Core:
     def people(self, q: str = "", limit: int = 8) -> List[dict]:
         """Guests met before (past events' attendees), most met first, matching `q` -> [{email, name, count}]."""
         seen: Dict[str, dict] = {}
-        me = self.account.get("email", "")
+        me = self.mine()
         for _, e in self.store.all_events():
             for a in e.get("attendees") or []:
                 em = (a.get("email") or "").lower()
-                if not em or em == me or a.get("resource") or a.get("self"):
+                if not em or em in me or a.get("resource") or a.get("self"):
                     continue
                 p = seen.setdefault(em, {"email": em, "name": a.get("displayName") or "", "count": 0})
                 p["count"] += 1
@@ -561,7 +1003,7 @@ class Core:
             raise Invalid(f"{who}: give their email address (nobody of that name in past events)")
         return got[0]["email"]
 
-    # -- writing (the user's own, from the panel; an accepted proposal)
+    # -- writing (the user's own, from the panel; an accepted proposal), each through its calendar's account
 
     def _wrote(self, cal: str, e: dict) -> None:
         self._written[e.get("id", "")] = time.time()
@@ -569,24 +1011,33 @@ class Core:
             self._written[e["recurringEventId"]] = time.time()
         self.store.put_events(cal, [e], self._spans)
 
-    def _pv(self) -> Provider:
-        if self.pv is None:
-            raise Refused("Calendar isn't connected: sign in with Google in the Calendar panel")
-        return self.pv
+    def _acct_of(self, cal: str) -> Account:
+        email = split(cal)[0]
+        a = self.accts.get(email)
+        if a is None:
+            raise Refused(f"{email or cal}: that account isn't in Calendar any more")
+        return a
 
-    def _call(self, fn: Callable, *a, **k):
+    def _pv(self, cal: str) -> Provider:
+        a = self._acct_of(cal)
+        if a.pv is None:
+            raise Refused(f"{a.said()} isn't connected: sign in to it again in Calendar's settings")
+        return a.pv
+
+    def _call(self, cal: str, fn: Callable, *a, **k):
+        acct = self._acct_of(cal)
         try:
             return fn(*a, **k)
         except AuthError as exc:
-            self._set_status("expired", str(exc))
-            raise Refused(str(exc)) from None
+            self._set_status(acct, "expired", str(exc))
+            raise Refused(f"{acct.said()}: {exc}") from None
         except OfflineError as exc:
-            self._set_status("offline", str(exc))
+            self._set_status(acct, "offline", str(exc))
             raise GalaxiaError(f"{exc}. Nothing was changed; try again when you're back online.") from None
         except ProviderError as exc:
             raise Invalid(str(exc)) from None
 
-    def event_body(self, ask: dict, base: Optional[dict] = None) -> Tuple[dict, bool]:
+    def event_body(self, ask: dict, base: Optional[dict] = None, me: str = "") -> Tuple[dict, bool]:
         """What the panel or a proposal gives for an event -> (Google's event fields, whether to add video). Keys:
         title, start, end (ms, or YYYY-MM-DD for all-day with all_day), all_day, tzid, location, description,
         attendees [{email, optional?}], recurrence [lines], reminders {useDefault, overrides}, colorId,
@@ -619,7 +1070,7 @@ class Core:
                 out[k_out] = str(ask.get(k_in) or "")
         if "attendees" in ask:
             people = []
-            me = self.account.get("email", "")
+            me = (me or self.default_account()).lower()
             keep = {a.get("email", "").lower(): a for a in (base or {}).get("attendees") or []}
             for a in ask.get("attendees") or []:
                 a = {"email": a} if isinstance(a, str) else dict(a)
@@ -671,36 +1122,45 @@ class Core:
         return out, video
 
     def create(self, cal: str, ask: dict) -> dict:
-        cal = cal or self.primary()
+        """A new event in calendar `cal` (its key; none: the default calendar), through its account."""
+        cal = cal or self.default_cal()
         c = self.store.calendar(cal)
         if c is None:
-            raise NotFound(f"{cal}: no such calendar")
+            raise NotFound(f"{cal or '(none)'}: no such calendar")
         if c.get("accessRole") not in ("owner", "writer"):
-            raise Refused(f"You can't add events to {c.get('summary') or cal}.")
-        body, video = self.event_body(ask)
+            raise Refused(f"You can't add events to {c.get('summaryOverride') or c.get('summary') or cal}.")
+        account = split(cal)[0]
+        body, video = self.event_body(ask, me=account)
         if "start" not in body:
             raise Invalid("When: a start")
         body.setdefault("summary", "")
-        got = self._call(self._pv().insert, cal, body, True, video)
+        got = self._call(cal, self._pv(cal).insert, split(cal)[1], body, True, video)
         self._wrote(cal, got)
+        self.store.put("last_used", account)
         self.tell_panels({"kind": "changed"})
         tz = self.tz()
         if got.get("recurrence"):
-            return self.find(got["id"])
+            return self.find(got["id"], account)
         return self.shown(cal, got, moment(got["start"], tz), moment(got["end"], tz), got["id"])
 
-    def update(self, cal: str, oid: str, ask: dict, scope: str = "this") -> dict:
-        """Occurrence `oid` changed as `ask` says (event_body's keys, `to_cal` to move it) -- a series' `scope`:
-        "this" (the one occurrence), "following" (it and those after: the series split), or "all"."""
-        occ = self.find(oid)
+    def update(self, oid: str, ask: dict, scope: str = "this", account: Optional[str] = None) -> dict:
+        """Occurrence `oid` (its copy in `account`, if given) changed as `ask` says (event_body's keys, `to_cal` to
+        move it to another calendar of its account) -- a series' `scope`: "this" (the one occurrence), "following"
+        (it and those after: the series split), or "all"."""
+        occ = self.find(oid, account)
         cal = occ["cal"]
+        cal_id = occ["cal_id"]
         series_id = occ["series"]
-        pv = self._pv()
+        pv = self._pv(cal)
         if not occ["writable"]:
             raise Refused("You can't change events in this calendar.")
+        to_cal = ask.get("to_cal") or ""
+        if to_cal and to_cal != cal and split(to_cal)[0] != occ["account"]:
+            raise Refused("An event moves only between calendars of one account. To put it in another account's "
+                          "calendar, duplicate it there and delete this one.")
         base = self.store.event(cal, series_id if (series_id and scope != "this") else occ["id"]) or \
             self.store.event(cal, series_id or occ["event"]) or {}
-        body, video = self.event_body(ask, base)
+        body, video = self.event_body(ask, base, me=occ["account"])
         target = occ["id"]
         if series_id and scope in ("all", "following") and occ["original"] is not None:
             series = self.store.event(cal, series_id)
@@ -714,17 +1174,17 @@ class Core:
             target = series_id
         elif not series_id:
             target = occ["event"]
-        got = self._call(pv.patch, cal, target, body, True, video)
+        got = self._call(cal, pv.patch, cal_id, target, body, True, video)
         self._wrote(cal, got)
-        if ask.get("to_cal") and ask["to_cal"] != cal:
-            moved = self._call(pv.move, cal, got["id"], ask["to_cal"])
+        if to_cal and to_cal != cal:
+            moved = self._call(cal, pv.move, cal_id, got["id"], split(to_cal)[1])
             self.store.remove_event(cal, got["id"])
-            self._wrote(ask["to_cal"], moved)
+            self._wrote(to_cal, moved)
         if series_id and scope == "all":
-            self.sync()                                      # (its changed occurrences, as the provider has them now)
+            self.sync(email=occ["account"])                  # (its changed occurrences, as the provider has them now)
         self.tell_panels({"kind": "changed"})
         try:
-            return self.find(occ["id"] if scope == "this" or not series_id else series_id)
+            return self.find(occ["id"] if scope == "this" or not series_id else series_id, occ["account"])
         except NotFound:
             return {**occ, "gone": True}
 
@@ -749,7 +1209,8 @@ class Core:
 
     def _split(self, cal: str, series: dict, occ: dict, body: dict, video: bool) -> dict:
         """"This and following": the series ended before `occ`, a new one from it with the changes."""
-        pv = self._pv()
+        pv = self._pv(cal)
+        cal_id = split(cal)[1]
         at = from_ms(occ["original"], UTC)
         new = {k: json.loads(json.dumps(v)) for k, v in series.items()
                if k not in ("id", "etag", "htmlLink", "iCalUID", "sequence", "created", "updated", "recurringEventId",
@@ -758,7 +1219,6 @@ class Core:
                              "RRULE:" + ";".join(p for p in r.split(":", 1)[1].split(";")
                                                  if not p.upper().startswith("COUNT="))
                              for r in series.get("recurrence") or []]
-        tz = self.tz()
         if occ["all_day"]:
             new["start"] = {"date": occ["day0"]}
             new["end"] = {"date": occ["day1"]}
@@ -768,17 +1228,16 @@ class Core:
             new["start"] = {"dateTime": from_ms(occ["start"], ztz).isoformat(), "timeZone": tzid}
             new["end"] = {"dateTime": from_ms(occ["end"], ztz).isoformat(), "timeZone": tzid}
         new.update({k: v for k, v in body.items() if v is not None})
-        cut = self._call(pv.patch, cal, series["id"], {"recurrence": recur.until_before(series, at)})
+        cut = self._call(cal, pv.patch, cal_id, series["id"], {"recurrence": recur.until_before(series, at)})
         self._wrote(cal, cut)
-        got = self._call(pv.insert, cal, new, True, video)
+        got = self._call(cal, pv.insert, cal_id, new, True, video)
         self._wrote(cal, got)
         self.tell_panels({"kind": "changed"})
-        del tz
-        return self.find(got["id"])
+        return self.find(got["id"], occ["account"])
 
-    def delete(self, oid: str, scope: str = "this", wait: float = UNDO_WAIT) -> dict:
+    def delete(self, oid: str, scope: str = "this", wait: float = UNDO_WAIT, account: Optional[str] = None) -> dict:
         """Occurrence `oid` deleted after `wait` seconds (Undo takes it back meanwhile) -> {pending}."""
-        occ = self.find(oid)
+        occ = self.find(oid, account)
         if not occ["writable"]:
             raise Refused("You can't delete events from this calendar.")
         token = os.urandom(6).hex()
@@ -808,71 +1267,125 @@ class Core:
         return True
 
     def delete_now(self, occ: dict, scope: str) -> None:
-        pv = self._pv()
         cal, series_id = occ["cal"], occ["series"]
+        cal_id = split(cal)[1]
+        pv = self._pv(cal)
         if series_id and scope in ("all", "following"):
             series = self.store.event(cal, series_id)
             first = series and recur.expand(series, from_ms(0), from_ms((occ["original"] or occ["start"]) + 1000),
                                             self.tz())
             if scope == "following" and series and first and first[0][0] != occ["id"]:
-                cut = self._call(pv.patch, cal, series_id,
+                cut = self._call(cal, pv.patch, cal_id, series_id,
                                  {"recurrence": recur.until_before(series, from_ms(occ["original"], UTC))})
                 self._wrote(cal, cut)
             else:
-                self._call(pv.delete, cal, series_id)
+                self._call(cal, pv.delete, cal_id, series_id)
                 self.store.remove_event(cal, series_id)
                 self._written[series_id] = time.time()
         else:
             target = occ["id"] if series_id else occ["event"]
-            self._call(pv.delete, cal, target)
+            self._call(cal, pv.delete, cal_id, target)
             self._written[target] = time.time()
             if series_id:                                    # kept as a cancelled occurrence, as Google keeps it
-                self.sync()
+                self.sync(email=occ["account"])
             else:
                 self.store.remove_event(cal, target)
         self.tell_panels({"kind": "changed"})
 
-    def rsvp(self, oid: str, response: str, scope: str = "this") -> dict:
+    def rsvp(self, oid: str, response: str, scope: str = "this", account: Optional[str] = None) -> dict:
+        """The user's answer to an invitation, through the account invited (`account`, else the copy where the user
+        is a guest, one not answered first)."""
         if response not in ("accepted", "declined", "tentative"):
             raise Invalid("response: accepted, declined or tentative")
-        occ = self.find(oid)
+        occs = self._copies(str(oid or "").strip())
+        if not occs:
+            raise NotFound(f"{oid}: no such event in the calendar")
+        if account:
+            email = self.acct(account).email
+            occs = [o for o in occs if o["account"] == email]
+        guest = [o for o in occs if any(a["self"] for a in o["attendees"])]
+        if not guest:
+            raise Refused("You aren't a guest of this event" + (f" in {self.said_account(account)}." if account else "."))
+        occ = min(guest, key=lambda o: (o["organizer"]["self"], o["rsvp"] != "needsAction", self.order(o["account"])))
         cal = occ["cal"]
         target = occ["series"] if (occ["series"] and scope == "all") else (occ["id"] if occ["series"] else occ["event"])
         base = self.store.event(cal, target) or self.store.event(cal, occ["series"] or occ["event"]) or {}
         people = json.loads(json.dumps(base.get("attendees") or []))
-        me = self.account.get("email", "").lower()
+        me = occ["account"].lower()
         mine = [a for a in people if a.get("self") or (a.get("email") or "").lower() == me]
         if not mine:
             raise Refused("You aren't a guest of this event.")
         for a in mine:
             a["responseStatus"] = response
-        got = self._call(self._pv().patch, cal, target, {"attendees": people}, True, False)
+        got = self._call(cal, self._pv(cal).patch, occ["cal_id"], target, {"attendees": people}, True, False)
         self._wrote(cal, got)
         self.tell_panels({"kind": "changed"})
         self.answered_invite(occ)
-        return self.find(occ["id"])
+        return self.find(occ["id"], occ["account"])
 
     def answered_invite(self, occ: dict) -> None:
         """Hook (assist.py): an invitation answered, its notification cleared."""
 
-    def freebusy(self, emails: List[str], t0: int, t1: int) -> dict:
-        """Busy times of the user and `emails` -> {busy: {who: [[s, e]]}, errors: {who: why}}; "me" is the user."""
-        me = self.account.get("email", "") or self.primary()
-        ids = [me] + [e for e in emails if e and e.lower() != me.lower()]
-        got = self._call(self._pv().freebusy, ids, t0, t1)
-        busy, errors = {}, {}
-        for i in ids:
-            g = got.get(i) or {"busy": [], "error": "not found"}
-            busy["me" if i == me else i] = g.get("busy") or []
-            if g.get("error"):
-                errors[i] = g["error"]
+    def my_busy(self, t0: int, t1: int, account: Optional[str] = None) -> List[List[int]]:
+        """The user's busy times between t0 and t1 (ms), across all their accounts (or one): the timed events of the
+        calendars they own, shown as busy, not declined -- read from the cache, so a shared event counts once and an
+        account offline still counts."""
+        cals = [c["id"] for c in self.calendars(account) if c["access"] == "owner"]
+        busy = []
+        for o in self.occurrences(from_ms(t0, UTC), from_ms(t1, UTC), cals):
+            if o["all_day"] or o["transparency"] == "transparent" or o["rsvp"] == "declined":
+                continue
+            busy.append([max(o["start"], t0), min(o["end"], t1)])
+        return sorted(busy)
+
+    def freebusy(self, emails: List[str], t0: int, t1: int, account: Optional[str] = None) -> dict:
+        """Busy times of the user ("me": across all accounts, or `account`) and of `emails` -> {busy: {who: [[s, e]]},
+        errors: {who: why}}. A guest's are asked of each connected account in turn, until one can see them."""
+        me = self.mine()
+        busy: Dict[str, list] = {"me": self.my_busy(t0, t1, account)}
+        errors: Dict[str, str] = {}
+        pending = []
+        for e in emails:
+            if e and e.lower() not in me and e not in pending:
+                pending.append(e)
+        if account:
+            account = self.acct(account).email
+        accts = [a for a in self.accts.values() if a.pv is not None and (not account or a.email == account)]
+        accts.sort(key=lambda a: a.email != account)
+        for a in accts:
+            if not pending:
+                break
+            try:
+                got = a.pv.freebusy(pending, t0, t1)
+            except AuthError as exc:
+                self._set_status(a, "expired", str(exc))
+                continue
+            except OfflineError as exc:
+                self._set_status(a, "offline", str(exc))
+                continue
+            except ProviderError:
+                continue
+            still = []
+            for g in pending:
+                r = got.get(g) or {"busy": [], "error": "not found"}
+                busy[g] = r.get("busy") or []
+                if r.get("error"):
+                    errors[g] = r["error"]
+                    still.append(g)
+                else:
+                    errors.pop(g, None)
+            pending = still
+        for g in pending:
+            busy.setdefault(g, [])
+            errors.setdefault(g, "can't be reached")
         return {"busy": busy, "errors": errors}
 
     def open_slots(self, emails: List[str], minutes: int, t0: int, t1: int, working: bool = True,
-                   most: int = 12, per_day: int = 3) -> Tuple[List[Tuple[int, int]], dict]:
-        """Times of `minutes` free for the user and `emails` between t0 and t1 (ms), on the half hour, within
-        working hours (and days) if `working` -> ([(start, end)], freebusy's answer)."""
-        fb = self.freebusy(emails, t0, t1)
+                   most: int = 12, per_day: int = 3, account: Optional[str] = None
+                   ) -> Tuple[List[Tuple[int, int]], dict]:
+        """Times of `minutes` free for the user (in every account, or `account`) and `emails` between t0 and t1 (ms),
+        on the half hour, within working hours (and days) if `working` -> ([(start, end)], freebusy's answer)."""
+        fb = self.freebusy(emails, t0, t1, account)
         busy = sorted(b for v in fb["busy"].values() for b in v)
         s = self.settings()
         tz = self.tz()

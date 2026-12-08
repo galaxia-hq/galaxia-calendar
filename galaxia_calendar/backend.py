@@ -9,24 +9,30 @@ never write (assist.py).
 Its panel's requests, each a route (the panel's galaxia.request; refusals by kind: Invalid 400, Refused 403,
 NotFound 404):
 
-    GET  state                      {setup, settings, calendars, tz, now, asks, proposals, agent, attached}
+    GET  state                      {setup, accounts, settings, calendars, default_cal, tz, now, asks, proposals, agent,
+                                     attached, invitations}
     GET  events?start=&end=         {events (occurrences, ms), prep (ids with a prep note)}
-    GET  event?id=                  {event, note}
+    GET  event?id=&account=         {event, note}
     GET  search?q=                  {events}
     GET  people?q=                  {people}: guests met before, for autocomplete
     GET  brief?day=YYYY-MM-DD       {day, note, facts, ask}
     POST view {view, date, start, end, event}   what the panel shows: agents' "open", told to them after 2 s
     POST create {cal, event, proposal?}         a new event -> {event}
-    POST update {id, scope, event, proposal?}   an occurrence changed (scope this | following | all) -> {event}
-    POST delete {id, scope}         deleted in UNDO_WAIT seconds -> {pending}; POST undo_delete {pending}
-    POST rsvp {id, response, scope} the user's answer to an invitation -> {event}
+    POST update {id, account?, scope, event, proposal?}   an occurrence changed (scope this | following | all; event's
+                                    to_cal: another calendar of its account) -> {event}
+    POST delete {id, account?, scope}   deleted in UNDO_WAIT seconds -> {pending}; POST undo_delete {pending}
+    POST rsvp {id, response, scope, account?}   the user's answer to an invitation, as that account -> {event}
     POST freebusy {emails, start, end, minutes?}   {busy, errors, slots}
     POST ask {kind, text?, event?, day?}    its own agent asked (quick_add | find_time | brief | prep) -> {ask}
     POST drop_ask {id}
     POST proposal {id, action: accept | discard | done, changed?, event?}
     POST settings {...}             -> {settings}
-    POST signin {client}            the OAuth client JSON -> {url}: Google's consent page
-    POST disconnect                 signed out, the cache let go
+    POST signin {client, hint?}     an account added, or signed in again (hint: its address): the OAuth client JSON
+                                    (none: the one kept) -> {url}: Google's consent page (sample: {added})
+    POST cancel_signin              the sign-in waiting for Google given up
+    POST account {email, label?, color?}   an account's name and colour -> {account}
+    POST remove_account {email}     an account removed: its sign-in and cache deleted -> {setup}
+    POST disconnect                 every account removed
     POST notified {where}           a notification of it opened
     POST sync                       synced now"""
 
@@ -50,7 +56,8 @@ class Calendar(Assist, Core):            # (Assist's hooks first: changed_by_oth
             attached = self.galaxia.at(instance).agents.attached() if instance else []
         except GalaxiaError:
             attached = []
-        return {"setup": self.setup(), "settings": self.settings(), "calendars": self.calendars(),
+        return {"setup": self.setup(), "accounts": self.accounts_shown(), "settings": self.settings(),
+                "calendars": self.calendars(), "default_cal": self.default_cal(),
                 "tz": self.tz_name() or "UTC", "now": time.time(), "asks": self.asks_shown(),
                 "proposals": self.proposals_shown(), "attached": attached,
                 "agent": {"channel": self.own_channel(), "error": self.store.get("agent_error") or "",
@@ -160,7 +167,7 @@ def setup(galaxia, make_provider=None) -> Calendar:
 
     @galaxia.requests.get("event")
     def event(here, q):
-        o = app.find(q.get("id", ""))
+        o = app.find(q.get("id", ""), q.get("account") or None)
         return {"event": o, "note": app.store.note(f"prep:{o['id']}")}
 
     @galaxia.requests.get("search")
@@ -192,7 +199,8 @@ def setup(galaxia, make_provider=None) -> Calendar:
     @galaxia.requests.post("update")
     def update(here, ask):
         ask = _object(ask)
-        occ = app.update("", str(ask.get("id") or ""), _object(ask.get("event")), str(ask.get("scope") or "this"))
+        occ = app.update(str(ask.get("id") or ""), _object(ask.get("event")), str(ask.get("scope") or "this"),
+                         str(ask.get("account") or "") or None)
         if ask.get("proposal"):
             app.settle(here.instance, {"id": ask["proposal"], "action": "done", "changed": bool(ask.get("changed")),
                                        "event": occ.get("id")})
@@ -202,7 +210,7 @@ def setup(galaxia, make_provider=None) -> Calendar:
     def delete(here, ask):
         ask = _object(ask)
         return app.delete(str(ask.get("id") or ""), str(ask.get("scope") or "this"),
-                          wait=0 if ask.get("now") else UNDO_WAIT)
+                          wait=0 if ask.get("now") else UNDO_WAIT, account=str(ask.get("account") or "") or None)
 
     @galaxia.requests.post("undo_delete")
     def undo_delete(here, ask):
@@ -212,7 +220,7 @@ def setup(galaxia, make_provider=None) -> Calendar:
     def rsvp(here, ask):
         ask = _object(ask)
         return {"event": app.rsvp(str(ask.get("id") or ""), str(ask.get("response") or ""),
-                                  str(ask.get("scope") or "this"))}
+                                  str(ask.get("scope") or "this"), str(ask.get("account") or "") or None)}
 
     @galaxia.requests.post("freebusy")
     def freebusy(here, ask):
@@ -226,7 +234,7 @@ def setup(galaxia, make_provider=None) -> Calendar:
             raise Invalid("a range of at most two months")
         minutes = int(ask.get("minutes") or app.settings()["default_length"])
         slots, fb = app.open_slots(emails, minutes, a, b, ask.get("working", True) is not False,
-                                   int(ask.get("most") or 12))
+                                   int(ask.get("most") or 12), account=str(ask.get("account") or "") or None)
         return {**fb, "slots": [[s, e] for s, e in slots]}
 
     @galaxia.requests.post("ask")
@@ -249,7 +257,21 @@ def setup(galaxia, make_provider=None) -> Calendar:
 
     @galaxia.requests.post("signin")
     def signin(here, ask):
-        return app.sign_in(_object(ask).get("client"))
+        ask = _object(ask)
+        return app.sign_in(ask.get("client"), str(ask.get("hint") or ""))
+
+    @galaxia.requests.post("cancel_signin")
+    def cancel_signin(here, ask):
+        return {"setup": app.cancel_sign_in()}
+
+    @galaxia.requests.post("account")
+    def account(here, ask):
+        ask = _object(ask)
+        return {"account": app.set_account(str(ask.get("email") or ""), ask.get("label"), ask.get("color"))}
+
+    @galaxia.requests.post("remove_account")
+    def remove_account(here, ask):
+        return {"setup": app.remove_account(str(_object(ask).get("email") or ""))}
 
     @galaxia.requests.post("disconnect")
     def disconnect(here, ask):

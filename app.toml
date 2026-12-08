@@ -11,14 +11,17 @@ instances = "one"
 access = "task"
 mark = "mark.svg"
 galaxia = "1.11"
-instructions = """Calendar here is the user's own Google Calendar, shown in the platform's Calendar panel. Times are in
-the user's time zone unless you give an offset; days are YYYY-MM-DD.
+instructions = """Calendar here is the user's own Google Calendar, shown in the platform's Calendar panel: one or more Google
+accounts (work and personal, say), every account's calendars in one grid. Times are in the user's time zone unless
+you give an offset; days are YYYY-MM-DD.
 
 Read with calendar_list -- no arguments: what the user has open in the panel, and today's and tomorrow's events; with
 `start`/`end`: the events in that range; with `query`: events matching words (title, place, description, guests).
 Each line ends with [event <id>]. calendar_event gives one event in full (guests and their answers, description,
 video link, prep note), by id or "open" (what the user has open). calendar_free finds open times for the user and
-guests (addresses, or names of people they've met) within working hours.
+guests (addresses, or names of people they've met) within working hours. With two or more accounts, these cover every
+account unless you name one (`account`: its address), each event names its account and calendar, and the user's busy
+times count in every account: a work meeting and a personal appointment at once is a conflict.
 
 When the user opens a day, week or event in the panel, you're told ("The user opened the event ... in the Calendar
 panel [event <id>]"). The latest of these is what they're looking at: "this", "this meeting" or "here" mean it.
@@ -26,7 +29,8 @@ panel [event <id>]"). The latest of these is what they're looking at: "this", "t
 You never write to the calendar and never send invitations. To add an event, move, shorten or change one, delete
 one, or answer an invitation, call calendar_propose: it shows in the Calendar panel as a ghost event with Accept /
 Edit / Discard, and you are told what the user did. For a series, `scope` says which occurrences: this, following or
-all.
+all. A new event goes to the user's default calendar unless you name a `calendar` or an `account`; the answer says
+which calendar of which account it will use.
 
 The app's own agent does Calendar's AI features. The app sends it messages starting "(Calendar · ...)": a quick add it
 couldn't read, a time to find, the day's brief, a meeting to prepare. Do exactly what such a message asks: propose
@@ -96,22 +100,22 @@ every = "1m"
 [[tools]]
 name = "list"
 description = "The user's calendar. No arguments: what they have open in the Calendar panel, and today's and tomorrow's events. With `start`/`end` (a time or a day, YYYY-MM-DD; end defaults to a week after start): the events in that range, one line each ending [event <id>]. With `query` alone: events matching the words, upcoming first."
-input_schema = { type = "object", properties = { start = { type = "string", description = "ISO time (the user's zone if no offset) or YYYY-MM-DD" }, end = { type = "string", description = "ISO time or YYYY-MM-DD (that whole day included)" }, query = { type = "string", description = "words in the title, place, description or guests" }, calendar = { type = "string", description = "only this calendar (its name or id)" }, limit = { type = "integer", description = "at most this many events (default 60)" } } }
+input_schema = { type = "object", properties = { start = { type = "string", description = "ISO time (the user's zone if no offset) or YYYY-MM-DD" }, end = { type = "string", description = "ISO time or YYYY-MM-DD (that whole day included)" }, query = { type = "string", description = "words in the title, place, description or guests" }, calendar = { type = "string", description = "only this calendar (its name or id)" }, account = { type = "string", description = "only this account of the user's (its address); default all" }, limit = { type = "integer", description = "at most this many events (default 60)" } } }
 
 [[tools]]
 name = "event"
-description = "One event in full: when, how it repeats, place, video link, organizer, guests and their answers, description, calendar, and its prep note if one was written."
-input_schema = { type = "object", properties = { id = { type = "string", description = "the event's id, as calendar_list shows it, or \"open\": the event the user has open in the panel" } }, required = ["id"] }
+description = "One event in full: when, how it repeats, place, video link, organizer, guests and their answers, description, calendar and account, and its prep note if one was written."
+input_schema = { type = "object", properties = { id = { type = "string", description = "the event's id, as calendar_list shows it, or \"open\": the event the user has open in the panel" }, account = { type = "string", description = "an event two of the user's accounts have: its copy in this account (its address)" } }, required = ["id"] }
 
 [[tools]]
 name = "free"
 description = "Open times of `duration` minutes when the user and the guests are all free, within working hours (unless working_hours is false), between start and end (default: now to a week ahead), on the half hour, at most 3 a day."
-input_schema = { type = "object", properties = { duration = { type = "integer", description = "minutes (default: the user's default event length)" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, start = { type = "string" }, end = { type = "string" }, working_hours = { type = "boolean", description = "only within working hours and days (default true)" }, limit = { type = "integer", description = "how many times (default 12)" } } }
+input_schema = { type = "object", properties = { duration = { type = "integer", description = "minutes (default: the user's default event length)" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, start = { type = "string" }, end = { type = "string" }, working_hours = { type = "boolean", description = "only within working hours and days (default true)" }, limit = { type = "integer", description = "how many times (default 12)" }, account = { type = "string", description = "count the user's busy times in this account only (its address); default all their accounts" } } }
 
 [[tools]]
 name = "propose"
 description = "Propose a change to the user's calendar: a new event (action create), a change to an event (change: new start/end, title, place, guests ...), a deletion (delete), or an answer to an invitation (rsvp: accepted, declined or tentative). It shows in the Calendar panel with Accept / Edit / Discard; nothing is written and no invitation goes out until the user accepts, and you are told what they did."
-input_schema = { type = "object", properties = { action = { type = "string", enum = ["create", "change", "delete", "rsvp"] }, event = { type = "string", description = "change, delete, rsvp: the event's id, or \"open\"" }, title = { type = "string" }, start = { type = "string", description = "ISO time (the user's zone if no offset), or YYYY-MM-DD for an all-day event" }, end = { type = "string", description = "ISO time, or YYYY-MM-DD (the day after the last, as Google counts all-day ends); none: the default length" }, location = { type = "string" }, description = { type = "string" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, video = { type = "boolean", description = "add a Google Meet link" }, recurrence = { type = "string", description = "an RRULE, such as FREQ=WEEKLY;BYDAY=MO,WE" }, calendar = { type = "string", description = "create: which calendar (name or id; default the user's own)" }, response = { type = "string", enum = ["accepted", "declined", "tentative"] }, scope = { type = "string", enum = ["this", "following", "all"], description = "a repeating event: which occurrences (default this)" }, why = { type = "string", description = "one line the user reads: why you propose it" }, request = { type = "string", description = "the id of the app's request you answer, if any" } }, required = ["action"] }
+input_schema = { type = "object", properties = { action = { type = "string", enum = ["create", "change", "delete", "rsvp"] }, event = { type = "string", description = "change, delete, rsvp: the event's id, or \"open\"" }, title = { type = "string" }, start = { type = "string", description = "ISO time (the user's zone if no offset), or YYYY-MM-DD for an all-day event" }, end = { type = "string", description = "ISO time, or YYYY-MM-DD (the day after the last, as Google counts all-day ends); none: the default length" }, location = { type = "string" }, description = { type = "string" }, guests = { type = "array", items = { type = "string" }, description = "email addresses, or names of people the user has met" }, video = { type = "boolean", description = "add a Google Meet link" }, recurrence = { type = "string", description = "an RRULE, such as FREQ=WEEKLY;BYDAY=MO,WE" }, calendar = { type = "string", description = "create: which calendar (name or id; default the user's default calendar)" }, account = { type = "string", description = "which of the user's accounts (its address): create, the account whose calendar (default: the default account); rsvp, the account invited; change, delete: an event two accounts have, the copy to change" }, response = { type = "string", enum = ["accepted", "declined", "tentative"] }, scope = { type = "string", enum = ["this", "following", "all"], description = "a repeating event: which occurrences (default this)" }, why = { type = "string", description = "one line the user reads: why you propose it" }, request = { type = "string", description = "the id of the app's request you answer, if any" } }, required = ["action"] }
 
 [[tools]]
 name = "note"

@@ -1,7 +1,10 @@
-"""Calendar's local cache, calendar.db in the app's data folder (SQLite): what the provider last gave -- the calendars and
-their events, each event as the provider's JSON (a series once, with its changed occurrences) -- the sync tokens, and
-the app's own records: settings, agents' proposals, prep notes and daily briefs, asks of its own agent, reminders and
-items already told or notified. Safe from any thread (one connection, one lock)."""
+"""Calendar's local cache, calendar.db in the app's data folder (SQLite): what each account's provider last gave -- its
+calendars and their events, each event as the provider's JSON (a series once, with its changed occurrences) -- the
+sync tokens, and the app's own records: settings, the accounts, agents' proposals, prep notes and daily briefs, asks
+of its own agent, reminders and items already told or notified. Safe from any thread (one connection, one lock).
+
+A calendar is kept by its key, "<account>|<calendar id>" (core.ckey): two accounts may each hold a calendar of the
+same id, such as a team calendar both see."""
 
 import json
 import sqlite3
@@ -66,20 +69,27 @@ class Store:
         else:
             self._do("insert or replace into kv (key, value) values (?, ?)", (key, json.dumps(value)))
 
-    # -- calendars
+    # -- calendars (by key: "<account>|<id>")
 
-    def put_calendars(self, cals: List[dict]) -> None:
+    def put_calendars(self, account: str, cals: List[dict]) -> None:
+        """Account `account`'s calendars, as its provider lists them (Google's ids), in place of those it had: the
+        events and sync tokens of a calendar it no longer has let go."""
+        pre = account + "|"
         with self._lock:
             self.db.execute("begin")
             try:
-                keep = [c["id"] for c in cals]
-                self.db.execute(f"delete from calendars where id not in ({','.join('?' * len(keep))})", keep)
+                keep = [pre + c["id"] for c in cals]
+                had = [r[0] for r in self.db.execute("select id from calendars where substr(id, 1, ?) = ?",
+                                                     (len(pre), pre)).fetchall()]
+                for key in had:
+                    if key not in keep:
+                        self.db.execute("delete from calendars where id = ?", (key,))
                 for i, c in enumerate(cals):
                     self.db.execute("insert or replace into calendars (id, data, ord) values (?, ?, ?)",
-                                    (c["id"], json.dumps(c), i))
-                gone = self.db.execute(
-                    f"select distinct cal from events where cal not in ({','.join('?' * len(keep))})", keep).fetchall()
-                for (cal,) in gone:
+                                    (pre + c["id"], json.dumps(c), i))
+                gone = [r[0] for r in self.db.execute("select distinct cal from events where substr(cal, 1, ?) = ?",
+                                                      (len(pre), pre)).fetchall() if r[0] not in keep]
+                for cal in gone:
                     self.db.execute("delete from events where cal = ?", (cal,))
                     self.db.execute("delete from syncs where cal = ?", (cal,))
                 self.db.execute("commit")
@@ -87,12 +97,40 @@ class Store:
                 self.db.execute("rollback")
                 raise
 
-    def calendars(self) -> List[dict]:
-        return [json.loads(r[0]) for r in self._all("select data from calendars order by ord")]
+    def calendars(self, account: Optional[str] = None) -> List[dict]:
+        """The calendars kept (of one account, or all), each its provider's JSON with "_key" added."""
+        if account is None:
+            rows = self._all("select id, data from calendars order by ord")
+        else:
+            pre = account + "|"
+            rows = self._all("select id, data from calendars where substr(id, 1, ?) = ? order by ord", (len(pre), pre))
+        return [{**json.loads(r[1]), "_key": r[0]} for r in rows]
 
-    def calendar(self, cid: str) -> Optional[dict]:
-        row = self._one("select data from calendars where id = ?", (cid,))
-        return json.loads(row[0]) if row else None
+    def calendar(self, key: str) -> Optional[dict]:
+        row = self._one("select data from calendars where id = ?", (key,))
+        return {**json.loads(row[0]), "_key": key} if row else None
+
+    def remove_account(self, account: str) -> None:
+        """Everything an account's provider gave let go (the account removed)."""
+        pre = account + "|"
+        with self._lock:
+            for t, col in (("calendars", "id"), ("events", "cal"), ("syncs", "cal")):
+                self.db.execute(f"delete from {t} where substr({col}, 1, ?) = ?", (len(pre), pre))
+
+    def rekey(self, account: str) -> None:
+        """The cache of the one account kept before there could be several (calendars by their bare ids) put under
+        `account`'s keys."""
+        pre = account + "|"
+        with self._lock:
+            self.db.execute("begin")
+            try:
+                self.db.execute("update calendars set id = ? || id where instr(id, '|') = 0", (pre,))
+                self.db.execute("update events set cal = ? || cal where instr(cal, '|') = 0", (pre,))
+                self.db.execute("update syncs set cal = ? || cal where instr(cal, '|') = 0", (pre,))
+                self.db.execute("commit")
+            except Exception:
+                self.db.execute("rollback")
+                raise
 
     # -- events
 
@@ -131,6 +169,12 @@ class Store:
         """(calendar, event) of an event kept by its id, in any calendar."""
         row = self._one("select cal, data from events where id = ?", (eid,))
         return (row[0], json.loads(row[1])) if row else None
+
+    def find_events(self, eid: str) -> List[tuple]:
+        """(calendar, event) of every copy of an event kept by its id: one per calendar holding it (an invitation two
+        of the user's accounts got is in each one's calendar, by the same id)."""
+        return [(r[0], json.loads(r[1])) for r in self._all("select cal, data from events where id = ? order by cal",
+                                                           (eid,))]
 
     def remove_event(self, cal: str, eid: str) -> None:
         self._do("delete from events where cal = ? and (id = ? or series = ?)", (cal, eid, eid))
@@ -206,6 +250,12 @@ class Store:
     def proposals(self, status: str = "pending") -> List[dict]:
         return [json.loads(r[0]) for r in self._all("select data from proposals where status = ? order by created",
                                                     (status,))]
+
+    def all_proposals(self) -> List[dict]:
+        return [json.loads(r[0]) for r in self._all("select data from proposals order by created")]
+
+    def put_proposal(self, p: dict) -> None:
+        self._do("update proposals set data = ? where id = ?", (json.dumps(p), p["id"]))
 
     def proposals_of(self, ask: str) -> List[dict]:
         return [json.loads(r[0]) for r in self._all("select data from proposals where ask = ? order by created",

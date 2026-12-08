@@ -10,6 +10,12 @@ AuthorizedSession) and sign-in (oauth.py: google-auth-oauthlib's Flow) run again
     g.offline = True                  # every request fails to connect
     g.add(cal, event) / g.change(cal, eid, **fields) / g.cancel(cal, eid)   # someone else's change
     g.calls                           # [(method, path)] of every API call
+
+Several Google accounts, as Google has them: g.add_account(OTHER, "Dana at home") adds one, with its own primary
+calendar and calendar list; g.saved(email=OTHER), g.consent(url, email=OTHER), g.revoke(OTHER) and
+g.expire_tokens(OTHER) act on one. An access token is its account's: the calendar list and settings are that
+account's. Events are kept by calendar id, as Google keeps calendars: an invitation to two accounts is a copy in each
+one's primary calendar, by the same id (g.invite).
 """
 import copy
 import json
@@ -22,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 ME = "dana.reyes@example.com"
 TEAM = "team@group.example.com"
+OTHER = "dana@home.example"
 
 
 class FakeGoogle:
@@ -36,10 +43,15 @@ class FakeGoogle:
              "foregroundColor": "#ffffff", "selected": True, "timeZone": "America/New_York", "defaultReminders": []},
         ]
         self.events = {ME: {}, TEAM: {}}
+        self.lists = {ME: self.calendars}    # account -> its calendar list
+        self.zones = {ME: "America/New_York"}
         self.busy = {}                       # address -> [(start iso, end iso)]
         self.tokens = {}                     # access token -> expires at
+        self.owner = {}                      # access token -> its account
         self.refresh_tokens = {"rt-good"}
+        self.rt_owner = {"rt-good": ME}
         self.codes = {}                      # code -> code_challenge
+        self.code_owner = {}                 # code -> the account that consented
         self.calls = []
         self.offline = False
         self.server = None
@@ -101,23 +113,59 @@ class FakeGoogle:
                               "auth_uri": f"{self.origin}/o/oauth2/auth", "token_uri": f"{self.origin}/token",
                               "redirect_uris": ["http://localhost"]}}
 
-    def saved(self, token=None):
-        tok = token or self.issue()
-        return {"client": self.client(), "token": tok, "refresh_token": "rt-good",
+    def add_account(self, email, name, tz="America/New_York", more_calendars=()):
+        """Another Google account: its primary calendar (by its address) and calendar list."""
+        with self.lock:
+            prim = {"id": email, "summary": email, "summaryOverride": name, "primary": True, "accessRole": "owner",
+                    "backgroundColor": "#0b8043", "foregroundColor": "#ffffff", "selected": True, "timeZone": tz,
+                    "defaultReminders": [{"method": "popup", "minutes": 10}]}
+            self.lists[email] = [prim, *more_calendars]
+            self.events.setdefault(email, {})
+            for c in more_calendars:
+                self.events.setdefault(c["id"], {})
+            self.zones[email] = tz
+            rt = f"rt-{email}"
+            self.refresh_tokens.add(rt)
+            self.rt_owner[rt] = email
+        return self
+
+    def saved(self, token=None, email=ME):
+        tok = token or self.issue(email)
+        rt = "rt-good" if email == ME else f"rt-{email}"
+        return {"client": self.client(), "token": tok, "refresh_token": rt,
                 "expiry": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3000)) + "Z",
                 "scopes": ["https://www.googleapis.com/auth/calendar"]}
 
-    def issue(self):
+    def issue(self, email=ME):
         t = "at-" + secrets.token_hex(8)
         self.tokens[t] = time.time() + 3600
+        self.owner[t] = email
         return t
 
-    def expire_tokens(self):
-        self.tokens.clear()
+    def expire_tokens(self, email=None):
+        for t in [t for t, e in self.owner.items() if email is None or e == email]:
+            self.tokens.pop(t, None)
 
-    def revoke(self):
-        self.tokens.clear()
-        self.refresh_tokens.clear()
+    def revoke(self, email=None):
+        self.expire_tokens(email)
+        for rt in [rt for rt, e in self.rt_owner.items() if email is None or e == email]:
+            self.refresh_tokens.discard(rt)
+
+    def invite(self, cals, event):
+        """One event in several calendars (an invitation to two accounts): a copy in each, by the same id."""
+        with self.lock:
+            e = copy.deepcopy(event)
+            e.setdefault("id", "g" + uuid.uuid4().hex[:10])
+            e.setdefault("iCalUID", f"{e['id']}@google.com")
+            for cal in cals:
+                x = copy.deepcopy(e)
+                for a in x.get("attendees") or []:
+                    if a.get("email") == cal:
+                        a["self"] = True
+                if (x.get("organizer") or {}).get("email") == cal:
+                    x["organizer"] = {**x["organizer"], "self": True}
+                self.events[cal][x["id"]] = self._bump(x)
+            return e
 
     # -- someone else's changes
 
@@ -161,7 +209,7 @@ class FakeGoogle:
         parts = [unquote(p) for p in path[len("/calendar/v3/"):].split("/")]
         body = json.loads(raw) if raw else {}
         with self.lock:
-            return self._api(method, parts, q, body)
+            return self._api(method, parts, q, body, self.owner.get(tok, ME))
 
     def _token(self, form):
         grant = (form.get("grant_type") or [""])[0]
@@ -170,32 +218,40 @@ class FakeGoogle:
             if code not in self.codes or not form.get("code_verifier"):
                 return 400, {"error": "invalid_grant"}
             del self.codes[code]
-            return 200, {"access_token": self.issue(), "refresh_token": "rt-good", "expires_in": 3599,
+            who = self.code_owner.pop(code, ME)
+            rt = "rt-good" if who == ME else f"rt-{who}"
+            self.refresh_tokens.add(rt)
+            self.rt_owner[rt] = who
+            return 200, {"access_token": self.issue(who), "refresh_token": rt, "expires_in": 3599,
                          "scope": "https://www.googleapis.com/auth/calendar", "token_type": "Bearer"}
         if grant == "refresh_token":
-            if (form.get("refresh_token") or [""])[0] not in self.refresh_tokens:
+            rt = (form.get("refresh_token") or [""])[0]
+            if rt not in self.refresh_tokens:
                 return 400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}
-            return 200, {"access_token": self.issue(), "expires_in": 3599, "token_type": "Bearer",
-                         "scope": "https://www.googleapis.com/auth/calendar"}
+            return 200, {"access_token": self.issue(self.rt_owner.get(rt, ME)), "expires_in": 3599,
+                         "token_type": "Bearer", "scope": "https://www.googleapis.com/auth/calendar"}
         return 400, {"error": "unsupported_grant_type"}
 
-    def consent(self, auth_url):
-        """The user allowing access on the consent page -> the redirect's query: {code, state} (a code issued)."""
+    def consent(self, auth_url, email=ME):
+        """The user allowing access on the consent page, as `email` -> the redirect's query: {code, state} (a code
+        issued)."""
         q = parse_qs(urlparse(auth_url).query)
         code = "code-" + secrets.token_hex(4)
         self.codes[code] = q.get("code_challenge", [""])[0]
+        self.code_owner[code] = email
         return {"code": code, "state": q["state"][0], "redirect_uri": q["redirect_uri"][0],
-                "code_challenge": q.get("code_challenge", [""])[0], "access_type": q.get("access_type", [""])[0]}
+                "code_challenge": q.get("code_challenge", [""])[0], "access_type": q.get("access_type", [""])[0],
+                "prompt": q.get("prompt", [""])[0], "login_hint": q.get("login_hint", [""])[0]}
 
     @staticmethod
     def _out(e):
         return {k: v for k, v in e.items() if not k.startswith("_")}
 
-    def _api(self, method, p, q, body):
+    def _api(self, method, p, q, body, who=ME):
         if p[:3] == ["users", "me", "calendarList"]:
-            return 200, {"items": copy.deepcopy(self.calendars)}
+            return 200, {"items": copy.deepcopy(self.lists.get(who) or [])}
         if p[:3] == ["users", "me", "settings"]:
-            return 200, {"value": {"timezone": "America/New_York", "weekStart": "0"}.get(p[3], "")}
+            return 200, {"value": {"timezone": self.zones.get(who, "America/New_York"), "weekStart": "0"}.get(p[3], "")}
         if p == ["freeBusy"]:
             out = {}
             for item in body.get("items") or []:
@@ -223,7 +279,7 @@ class FakeGoogle:
                 e = copy.deepcopy(body)
                 e["id"] = "g" + uuid.uuid4().hex[:10]
                 e.setdefault("status", "confirmed")
-                e["organizer"] = {"email": ME, "self": True}
+                e["organizer"] = {"email": who, "self": True}
                 if (e.get("conferenceData") or {}).get("createRequest"):
                     e["hangoutLink"] = "https://meet.google.com/abc-defg-hij"
                     e["conferenceData"] = {"entryPoints": [{"entryPointType": "video", "uri": e["hangoutLink"]}],

@@ -1,8 +1,12 @@
-"""A made-up calendar, rich enough to show every feature (GALAXIA_CALENDAR_PROVIDER=sample): for trying the app on a
-scratch platform and for its browser tests. Its people and places are invented (example.com and the like). Its
-events are placed around "now" when it is first made -- this week's meetings, a series with a changed occurrence, a
-conflict, a back-to-back stretch, an invitation waiting for an answer, all-day and multi-day events -- and kept in the
-app's data folder (sample.json), so what the user changes in it stays."""
+"""Made-up calendars, rich enough to show every feature (GALAXIA_CALENDAR_PROVIDER=sample): for trying the app on a
+scratch platform and for its browser tests. Its people and places are invented (example.com and the like).
+
+Three made-up accounts (ACCOUNTS): work and personal, added when the app first starts, and a third the panel's "Add
+account" adds. Their events are placed around "now" when each is first made -- this week's meetings, a series with a
+changed occurrence, a conflict, a back-to-back stretch, an invitation waiting for an answer, all-day and multi-day
+events, a clash between work and personal, and a dinner both accounts have (the work account invited the personal
+one) -- and kept in the app's data folder (sample.json for work, sample-<name>.json for the others), so what the user
+changes in them stays."""
 
 import json
 import os
@@ -17,9 +21,19 @@ from galaxia_calendar.providers import Provider, ProviderError, SyncReset
 from galaxia_calendar.times import UTC, local_zone_name, moment, ms, zone
 
 FILE = "sample.json"
-ME = "alex.rivera@example.com"
+ME = "alex.rivera@example.com"                 # the work account
+HOME = "alex.rivera@personal.example"          # the personal account
+STUDIO = "alex@studio.example"                 # a third, for adding an account
+ACCOUNTS = {
+    ME: {"label": "Work", "file": FILE},
+    HOME: {"label": "Personal", "file": "sample-personal.json"},
+    STUDIO: {"label": "Studio", "file": "sample-studio.json"},
+}
 PEOPLE = {
     ME: "Alex Rivera",
+    HOME: "Alex Rivera",
+    STUDIO: "Alex Rivera",
+    "jo.rivera@personal.example": "Jo Rivera",
     "maya.chen@example.com": "Maya Chen",
     "leo.park@example.com": "Leo Park",
     "priya.natarajan@example.com": "Priya Natarajan",
@@ -29,7 +43,8 @@ PEOPLE = {
     "theo.brandt@contoso.example": "Theo Brandt",
 }
 TEAM = "team.product@group.example.com"
-PERSONAL = "personal.alex@group.example.com"
+PERSONAL = "personal.alex@group.example.com"   # (the work account's own "Personal" calendar, in samples made before)
+FAMILY = "family.rivera@group.example.com"
 HOLIDAYS = "holidays@group.example.com"
 RUNNING = "running.club@group.example.com"
 MEET = "https://meet.google.com/kpd-wqrt-nzb"
@@ -44,9 +59,9 @@ BUSY = {
 }
 
 
-def _att(email: str, status: str = "accepted", **more) -> dict:
+def _att(email: str, status: str = "accepted", me: str = ME, **more) -> dict:
     a = {"email": email, "displayName": PEOPLE.get(email, ""), "responseStatus": status, **more}
-    if email == ME:
+    if email == me:
         a["self"] = True
     return a
 
@@ -54,15 +69,17 @@ def _att(email: str, status: str = "accepted", **more) -> dict:
 class Sample(Provider):
     name = "sample"
 
-    def __init__(self, folder: str):
-        self.path = os.path.join(folder, FILE)
+    def __init__(self, folder: str, email: str = ME):
+        self.me = email if email in ACCOUNTS else ME
+        self.folder = folder
+        self.path = os.path.join(folder, ACCOUNTS[self.me]["file"])
         self._lock = threading.RLock()
         self.tz_name = local_zone_name() or "UTC"
         try:
             with open(self.path, encoding="utf-8") as f:
                 self.data = json.load(f)
         except (OSError, ValueError):
-            self.data = self._seed()
+            self.data = {ME: self._seed, HOME: self._seed_personal, STUDIO: self._seed_studio}[self.me]()
             self._save()
 
     # -- what it holds
@@ -92,7 +109,7 @@ class Sample(Provider):
     # -- Provider
 
     def account(self) -> Dict[str, str]:
-        return {"email": ME, "name": PEOPLE[ME], "timezone": self.tz_name, "week_start": 0}
+        return {"email": self.me, "name": PEOPLE[self.me], "timezone": self.tz_name, "week_start": 0}
 
     def calendars(self) -> List[dict]:
         with self._lock:
@@ -120,11 +137,12 @@ class Sample(Provider):
                 raise ProviderError("Google Calendar: The requested identifier already exists.")
             e.setdefault("status", "confirmed")
             e["kind"] = "calendar#event"
-            e["organizer"] = e.get("organizer") or {"email": ME, "self": True}
-            e["creator"] = {"email": ME, "self": True}
+            e["organizer"] = e.get("organizer") or {"email": self.me, "self": True}
+            e["creator"] = {"email": self.me, "self": True}
             e["htmlLink"] = f"https://calendar.google.com/calendar/event?eid={e['id']}"
-            if e.get("attendees") and not any(a.get("email") == ME for a in e["attendees"]):
-                e["attendees"] = [_att(ME, organizer=True)] + list(e["attendees"])
+            e.setdefault("iCalUID", f"{e['id']}@google.com")
+            if e.get("attendees") and not any(a.get("email") == self.me for a in e["attendees"]):
+                e["attendees"] = [_att(self.me, me=self.me, organizer=True)] + list(e["attendees"])
             self._conference(e)
             evs[e["id"]] = self._bump(e)
             self._save()
@@ -224,7 +242,7 @@ class Sample(Provider):
         out = {}
         with self._lock:
             for who in ids:
-                if who not in PEOPLE and who not in self.data["events"]:
+                if who not in PEOPLE and who not in self.data["events"] and who not in ACCOUNTS:
                     out[who] = {"busy": [], "error": "not shared"}
                     continue
                 busy = []
@@ -232,7 +250,7 @@ class Sample(Provider):
                     for e in evs.values():
                         if e.get("status") == "cancelled" or e.get("transparency") == "transparent":
                             continue
-                        mine = cal == who or (who == ME and cal in (ME, PERSONAL))
+                        mine = cal == who or (who == self.me and cal in (self.me, PERSONAL, FAMILY))
                         if not mine and not any(a.get("email") == who and a.get("responseStatus") != "declined"
                                                 for a in e.get("attendees") or []):
                             continue
@@ -255,6 +273,48 @@ class Sample(Provider):
 
     # -- the made-up calendar
 
+    def _maker(self, cals: List[dict]):
+        """What the seeds build with: the events by calendar, and helpers that add a timed or an all-day event."""
+        tz = zone(self.tz_name)
+        events: Dict[str, Dict[str, dict]] = {c["id"]: {} for c in cals}
+        v = [0]
+        me = self.me
+
+        def at(day: date, h: float) -> dict:
+            hh, mm = int(h), int(round((h - int(h)) * 60))
+            return {"dateTime": datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz).isoformat(),
+                    "timeZone": self.tz_name}
+
+        def add(cal: str, eid: str, title: str, day: date, h0: float, h1: float, **more) -> dict:
+            v[0] += 1
+            e = {"kind": "calendar#event", "id": eid, "status": "confirmed", "summary": title,
+                 "start": at(day, h0), "end": at(day, h1), "organizer": {"email": me, "self": True},
+                 "creator": {"email": me, "self": True}, "reminders": {"useDefault": True},
+                 "htmlLink": f"https://calendar.google.com/calendar/event?eid={eid}", "_v": v[0],
+                 "iCalUID": f"{eid}@google.com", "updated": "2026-01-01T00:00:00.000Z", **more}
+            events[cal][eid] = e
+            return e
+
+        def all_day(cal: str, eid: str, title: str, day: date, days: int = 1, **more) -> dict:
+            v[0] += 1
+            e = {"kind": "calendar#event", "id": eid, "status": "confirmed", "summary": title,
+                 "start": {"date": day.isoformat()}, "end": {"date": (day + timedelta(days=days)).isoformat()},
+                 "organizer": {"email": me, "self": True}, "transparency": "transparent",
+                 "reminders": {"useDefault": False}, "_v": v[0], "iCalUID": f"{eid}@google.com",
+                 "updated": "2026-01-01T00:00:00.000Z", **more}
+            events[cal][eid] = e
+            return e
+        return events, at, add, all_day
+
+    def _days(self):
+        tz = zone(self.tz_name)
+        today = datetime.fromtimestamp(time.time(), tz).date()
+        return today, today - timedelta(days=today.weekday())
+
+    def _cal(self, cid: str, summary: str, color: str, role: str = "owner", **more) -> dict:
+        return {"id": cid, "summary": summary, "backgroundColor": color, "foregroundColor": "#ffffff", "selected": True,
+                "accessRole": role, "defaultReminders": [], "timeZone": self.tz_name, **more}
+
     def _seed(self) -> dict:
         tz = zone(self.tz_name)
         today = datetime.fromtimestamp(time.time(), tz).date()
@@ -266,39 +326,10 @@ class Sample(Provider):
             {"id": TEAM, "summary": "Product team", "backgroundColor": "#33b679", "foregroundColor": "#ffffff",
              "selected": True, "accessRole": "writer", "defaultReminders": [{"method": "popup", "minutes": 10}],
              "timeZone": self.tz_name},
-            {"id": PERSONAL, "summary": "Personal", "backgroundColor": "#8e24aa", "foregroundColor": "#ffffff",
-             "selected": True, "accessRole": "owner", "defaultReminders": [], "timeZone": self.tz_name},
             {"id": HOLIDAYS, "summary": "Holidays", "backgroundColor": "#0b8043", "foregroundColor": "#ffffff",
              "selected": True, "accessRole": "reader", "defaultReminders": [], "timeZone": self.tz_name},
-            {"id": RUNNING, "summary": "Running club", "backgroundColor": "#f4511e", "foregroundColor": "#ffffff",
-             "selected": False, "accessRole": "reader", "defaultReminders": [], "timeZone": self.tz_name},
         ]
-        events: Dict[str, Dict[str, dict]] = {c["id"]: {} for c in cals}
-        v = [0]
-
-        def at(day: date, h: float) -> dict:
-            hh, mm = int(h), int(round((h - int(h)) * 60))
-            return {"dateTime": datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz).isoformat(),
-                    "timeZone": self.tz_name}
-
-        def add(cal: str, eid: str, title: str, day: date, h0: float, h1: float, **more) -> dict:
-            v[0] += 1
-            e = {"kind": "calendar#event", "id": eid, "status": "confirmed", "summary": title,
-                 "start": at(day, h0), "end": at(day, h1), "organizer": {"email": ME, "self": True},
-                 "creator": {"email": ME, "self": True}, "reminders": {"useDefault": True},
-                 "htmlLink": f"https://calendar.google.com/calendar/event?eid={eid}", "_v": v[0],
-                 "updated": "2026-01-01T00:00:00.000Z", **more}
-            events[cal][eid] = e
-            return e
-
-        def all_day(cal: str, eid: str, title: str, day: date, days: int = 1, **more) -> dict:
-            v[0] += 1
-            e = {"kind": "calendar#event", "id": eid, "status": "confirmed", "summary": title,
-                 "start": {"date": day.isoformat()}, "end": {"date": (day + timedelta(days=days)).isoformat()},
-                 "organizer": {"email": ME, "self": True}, "transparency": "transparent",
-                 "reminders": {"useDefault": False}, "_v": v[0], "updated": "2026-01-01T00:00:00.000Z", **more}
-            events[cal][eid] = e
-            return e
+        events, at, add, all_day = self._maker(cals)
 
         meet = {"hangoutLink": MEET, "conferenceData": {
             "conferenceSolution": {"name": "Google Meet", "key": {"type": "hangoutsMeet"}},
@@ -329,12 +360,6 @@ class Sample(Provider):
             recurrence=["RRULE:FREQ=WEEKLY;BYDAY=MO"], attendees=[_att(ME, organizer=True)] + [_att(p) for p in team],
             description="Agenda:\n1. Last week's goals\n2. This week's priorities\n3. Risks", location="Room 2A",
             **meet)
-        add(PERSONAL, "gym", "Gym", mon - timedelta(weeks=10), 7, 8,
-            recurrence=["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR"], location="Harbor Fitness, 210 Pier Ave",
-            reminders={"useDefault": False, "overrides": [{"method": "popup", "minutes": 30}]})
-        add(RUNNING, "longrun", "Saturday long run", mon - timedelta(weeks=4) + timedelta(days=5), 8, 9.5,
-            recurrence=["RRULE:FREQ=WEEKLY;BYDAY=SA"], location="Lakeside trailhead",
-            organizer={"email": RUNNING, "displayName": "Running club"})
         add(TEAM, "retro", "Sprint retro", mon - timedelta(weeks=4) + timedelta(days=3), 15, 16,
             recurrence=["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TH"], attendees=[_att(ME)] + [_att(p) for p in team],
             organizer={"email": "leo.park@example.com", "displayName": "Leo Park"}, **meet)
@@ -379,8 +404,6 @@ class Sample(Provider):
                        _att("maya.chen@example.com", "accepted")],
             description="Let's line up next quarter's milestones. Agenda to follow.",
             location="Contoso office, 400 Harbor Blvd", guestsCanSeeOtherGuests=True)
-        add(PERSONAL, "dentist", "Dentist", d + timedelta(days=2), 8, 8.75, location="Bright Smile Dental, 88 Oak St",
-            reminders={"useDefault": False, "overrides": [{"method": "popup", "minutes": 60}]})
         add(ME, "hiring", "Hiring sync", d + timedelta(days=2), 15, 15.5,
             attendees=[_att(ME, organizer=True), _att("sam.okafor@example.com")])
         add(ME, "vendor", "Vendor demo: Fabrikam", d + timedelta(days=3), 10, 11,
@@ -396,8 +419,6 @@ class Sample(Provider):
         add(ME, "research", "User research readout", mon + timedelta(days=10), 11, 12,
             attendees=[_att(ME)] + [_att(p) for p in team],
             organizer={"email": "priya.natarajan@example.com", "displayName": "Priya Natarajan"}, **meet)
-        add(PERSONAL, "dinner", "Dinner with Sam and Jo", mon + timedelta(days=5), 19, 21,
-            location="Olive & Ash, 5 Elm St")
         add(ME, "q-review", "Quarterly business review", mon - timedelta(days=5), 10, 12,
             attendees=[_att(ME)] + [_att(p) for p in team], location="Room 4B, 3rd floor",
             organizer={"email": "ana.souza@example.com", "displayName": "Ana Souza"})
@@ -407,7 +428,65 @@ class Sample(Provider):
                 description="Two days of planning. Bus leaves at 8:00.")
         all_day(HOLIDAYS, "holiday", "Company holiday", mon + timedelta(days=11),
                 organizer={"email": HOLIDAYS, "displayName": "Holidays"})
-        all_day(PERSONAL, "bday", "Maya's birthday", mon + timedelta(days=2),
-                recurrence=["RRULE:FREQ=YEARLY"])
         all_day(ME, "ooo", "Out of office", mon - timedelta(days=3), 1, eventType="outOfOffice")
+
+        # a dinner both accounts have: the work account invited the personal one
+        add(ME, "teamdinner", "Team dinner", d + timedelta(days=2), 19, 21, **_dinner(ME))
         return {"v": 1000, "calendars": cals, "events": events}
+
+    def _seed_personal(self) -> dict:
+        """The personal account: the gym, the dentist, a school pickup that clashes with a work interview, a dinner
+        with friends, a birthday, a running club's calendar (not shown), and the work team's dinner it was invited
+        to. A work sample made before had the gym and the dentist in its own "Personal" calendar: not twice."""
+        today, mon = self._days()
+        d = today
+        cals = [
+            self._cal(HOME, HOME, "#33b679", primary=True, summaryOverride="Alex Rivera",
+                      defaultReminders=[{"method": "popup", "minutes": 15}]),
+            self._cal(FAMILY, "Family", "#e67c73", "writer"),
+            self._cal(RUNNING, "Running club", "#f4511e", "reader", selected=False),
+        ]
+        events, at, add, all_day = self._maker(cals)
+        before = False
+        try:
+            with open(os.path.join(self.folder, FILE), encoding="utf-8") as f:
+                before = PERSONAL in (json.load(f).get("events") or {})
+        except (OSError, ValueError):
+            before = False
+        if not before:
+            add(HOME, "p-gym", "Gym", mon - timedelta(weeks=10), 7, 8,
+                recurrence=["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR"], location="Harbor Fitness, 210 Pier Ave",
+                reminders={"useDefault": False, "overrides": [{"method": "popup", "minutes": 30}]})
+            add(HOME, "p-dentist", "Dentist", d + timedelta(days=2), 8, 8.75, location="Bright Smile Dental, 88 Oak St",
+                reminders={"useDefault": False, "overrides": [{"method": "popup", "minutes": 60}]})
+            add(HOME, "p-dinner", "Dinner with Sam and Jo", mon + timedelta(days=5), 19, 21,
+                location="Olive & Ash, 5 Elm St")
+            all_day(FAMILY, "p-bday", "Jo's birthday", mon + timedelta(days=2), recurrence=["RRULE:FREQ=YEARLY"])
+        add(RUNNING, "p-longrun", "Saturday long run", mon - timedelta(weeks=4) + timedelta(days=5), 8, 9.5,
+            recurrence=["RRULE:FREQ=WEEKLY;BYDAY=SA"], location="Lakeside trailhead",
+            organizer={"email": RUNNING, "displayName": "Running club"})
+        # a clash with work: today's interview is 16:00 - 17:00
+        add(FAMILY, "p-pickup", "School pickup", d, 16, 16.75, location="Maple Street School",
+            attendees=[_att(HOME, me=HOME, organizer=True), _att("jo.rivera@personal.example", me=HOME)])
+        add(HOME, "teamdinner", "Team dinner", d + timedelta(days=2), 19, 21, **_dinner(HOME))
+        return {"v": 1000, "calendars": cals, "events": events}
+
+    def _seed_studio(self) -> dict:
+        """A third account, added from the panel: a side project's few events."""
+        today, mon = self._days()
+        cals = [self._cal(STUDIO, STUDIO, "#f6bf26", primary=True, summaryOverride="Alex Rivera")]
+        events, at, add, all_day = self._maker(cals)
+        add(STUDIO, "st-sync", "Studio sync", today + timedelta(days=1), 18, 18.5,
+            attendees=[_att(STUDIO, me=STUDIO, organizer=True), _att("ana.souza@example.com", me=STUDIO)])
+        add(STUDIO, "st-print", "Print run review", today + timedelta(days=3), 17.5, 18.5, location="Studio 4")
+        return {"v": 1000, "calendars": cals, "events": events}
+
+
+def _dinner(me: str) -> dict:
+    """The team dinner, as it is in each account's calendar: the work account organizes it, the personal account is
+    invited -- one event (one iCalUID) in both."""
+    org = {"email": ME, "displayName": "Alex Rivera", **({"self": True} if me == ME else {})}
+    return {"iCalUID": "teamdinner@google.com", "organizer": org, "location": "Olive & Ash, 5 Elm St",
+            "description": "End-of-quarter team dinner. Partners welcome.",
+            "attendees": [_att(ME, me=me, organizer=True), _att(HOME, me=me), _att("maya.chen@example.com", me=me),
+                          _att("leo.park@example.com", "tentative", me=me)]}
