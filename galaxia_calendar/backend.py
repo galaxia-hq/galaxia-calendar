@@ -36,7 +36,7 @@ import time
 from galaxia_app import GalaxiaError, Invalid, ToolResult, connect
 
 from galaxia_calendar.assist import Assist
-from galaxia_calendar.core import Core
+from galaxia_calendar.core import UNDO_WAIT, Core
 from galaxia_calendar.times import at_midnight, from_ms, parse_day
 
 
@@ -201,7 +201,8 @@ def setup(galaxia, make_provider=None) -> Calendar:
     @galaxia.requests.post("delete")
     def delete(here, ask):
         ask = _object(ask)
-        return app.delete(str(ask.get("id") or ""), str(ask.get("scope") or "this"))
+        return app.delete(str(ask.get("id") or ""), str(ask.get("scope") or "this"),
+                          wait=0 if ask.get("now") else UNDO_WAIT)
 
     @galaxia.requests.post("undo_delete")
     def undo_delete(here, ask):

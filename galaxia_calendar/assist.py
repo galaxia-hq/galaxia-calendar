@@ -294,7 +294,7 @@ class Assist:
         except GalaxiaError:
             pass
 
-    def day_facts(self, day: date) -> Tuple[List[dict], List[str]]:
+    def day_facts(self, day: date) -> Tuple[List[dict], List[dict]]:
         """A day's events (shown calendars, not declined) and what the app finds in them: conflicts, back-to-back
         stretches, meetings with no agenda or link, guests from outside."""
         tz = self.tz()
@@ -305,28 +305,28 @@ class Assist:
         for i, a in enumerate(timed):
             for b in timed[i + 1:]:
                 if b["start"] < a["end"] and a["start"] < b["end"]:
-                    facts.append(f'Conflict: "{a["title"]}" and "{b["title"]}" overlap')
+                    facts.append({"kind": "conflict", "text": f'Conflict: "{a["title"]}" and "{b["title"]}" overlap'})
         run: List[dict] = []
         for o in sorted(timed, key=lambda o: o["start"]):
             if run and o["start"] - max(x["end"] for x in run) <= 5 * 60000:
                 run.append(o)
             else:
                 if len(run) >= 3:
-                    facts.append(self._stretch(run, tz))
+                    facts.append({"kind": "stretch", "text": self._stretch(run, tz)})
                 run = [o]
         if len(run) >= 3:
-            facts.append(self._stretch(run, tz))
+            facts.append({"kind": "stretch", "text": self._stretch(run, tz)})
         me_domain = (self.account.get("email", "").split("@") + [""])[1]
         for o in timed:
             others = [a for a in o["attendees"] if not a["self"] and not a["resource"]]
             if others and not o["description"].strip() and not o["video"]:
-                facts.append(f'No agenda or link: "{o["title"]}"')
+                facts.append({"kind": "no_agenda", "text": f'No agenda or link: "{o["title"]}"'})
             outside = sorted({a["email"].split("@")[1] for a in others if "@" in a["email"]
                               and a["email"].split("@")[1] != me_domain})
             if outside:
-                facts.append(f'Guests from {", ".join(outside)}: "{o["title"]}"')
+                facts.append({"kind": "outside", "text": f'Guests from {", ".join(outside)}: "{o["title"]}"'})
             if o["rsvp"] == "needsAction":
-                facts.append(f'Not answered yet: "{o["title"]}"')
+                facts.append({"kind": "unanswered", "text": f'Not answered yet: "{o["title"]}"'})
         return evs, facts
 
     def _stretch(self, run: List[dict], tz) -> str:
@@ -439,7 +439,7 @@ class Assist:
             text = (f"(Calendar · daily brief: {said_day(day)})\nWrite the user's short agenda brief for "
                     f"{day.strftime('%A')}, {said_day(day)} and save it with calendar_note (kind \"brief\", day "
                     f"\"{day.isoformat()}\", request \"{rec['id']}\").\n{ctx}\n\nTheir events:\n" + "\n".join(lines) +
-                    "\n\nWhat the app found:\n" + ("\n".join(f"- {f}" for f in facts) or "- nothing of note") +
+                    "\n\nWhat the app found:\n" + ("\n".join(f"- {f['text']}" for f in facts) or "- nothing of note") +
                     "\n\nCover what's on, conflicts and double bookings, back-to-back stretches with no break, "
                     "meetings with no agenda or link, and prep needed (use what you know of their work, and any "
                     "Mail tools you have, briefly). At most 8 short lines, each starting \"- \", most important "
@@ -472,6 +472,9 @@ class Assist:
         out = []
         for a in self.store.asks("waiting"):
             out.append({**a, "stale": now - a["at"] > ASK_STALE})
+        for a in self.store.asks("answered"):
+            if a.get("reply") and now - a["at"] < 86400:
+                out.append({**a, "stale": False})
         return out
 
     def drop_ask(self, aid: str) -> None:

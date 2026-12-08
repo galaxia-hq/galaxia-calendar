@@ -1,1 +1,64 @@
-<!doctype html><title>Calendar</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendar</title>
+<link rel="stylesheet" href="/_galaxia/kit.css">
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<div id="app" class="cal">
+  <header id="bar" class="bar">
+    <button id="menu-btn" class="icon-btn" type="button" aria-label="Main menu: calendars" aria-expanded="true" aria-controls="side"></button>
+    <div class="brand" aria-hidden="true"><span class="brand-mark"></span><span class="brand-name">Calendar</span></div>
+    <button id="today-btn" class="btn" type="button" title="Today (t)">Today</button>
+    <div class="nav">
+      <button id="prev" class="icon-btn" type="button" aria-label="Previous period (k)"></button>
+      <button id="next" class="icon-btn" type="button" aria-label="Next period (j)"></button>
+    </div>
+    <h1 id="title" class="title" aria-live="polite"></h1>
+    <form id="quick" class="quick" role="search" autocomplete="off">
+      <label class="sr" for="quick-input">Quick add an event, in plain words</label>
+      <span class="quick-icon" aria-hidden="true"></span>
+      <input id="quick-input" type="text" placeholder="Add: Lunch with Maya Fri 1pm at Nopa" spellcheck="false">
+    </form>
+    <form id="search" class="search" role="search" hidden autocomplete="off">
+      <label class="sr" for="search-input">Search events</label>
+      <input id="search-input" type="search" placeholder="Search events">
+    </form>
+    <div class="bar-end">
+      <button id="quick-btn" class="icon-btn" type="button" aria-label="Quick add" hidden></button>
+      <button id="search-btn" class="icon-btn" type="button" aria-label="Search (/)"></button>
+      <button id="view-btn" class="view-btn" type="button" aria-haspopup="menu" aria-expanded="false"><span id="view-name">Week</span></button>
+      <button id="settings-btn" class="icon-btn" type="button" aria-label="Calendar settings"></button>
+    </div>
+  </header>
+  <div id="banner" class="banner" role="status" hidden></div>
+
+  <div id="setup" class="setup" hidden></div>
+
+  <div id="body" class="body">
+    <aside id="side" class="side" aria-label="Calendars"></aside>
+    <main id="main" class="main">
+      <div id="brief" class="brief" hidden></div>
+      <div id="tray" class="tray" hidden aria-label="Suggestions from agents"></div>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="settings" class="sheet" role="dialog" aria-modal="true" aria-label="Calendar settings" hidden></div>
+  <div id="editor" class="sheet" role="dialog" aria-modal="true" aria-label="Edit event" hidden></div>
+  <div id="pop" class="pop" role="dialog" aria-label="Event" hidden></div>
+  <div id="bubble" class="bubble" role="dialog" aria-label="Save" hidden></div>
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <div id="palette" class="palette" role="dialog" aria-modal="true" aria-label="Commands" hidden></div>
+  <div id="modal" class="modal" role="dialog" aria-modal="true" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="compact" class="compact" hidden></div>
+</div>
+<script src="/_galaxia/kit.js"></script>
+<script src="/_galaxia/galaxia.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
