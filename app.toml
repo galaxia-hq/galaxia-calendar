@@ -11,7 +11,7 @@ description = "your Google Calendar, with agents that find times, brief your day
 instances = "one"
 access = "task"
 mark = "mark.svg"
-galaxia = "1.11"
+galaxia = "1.16"
 instructions = """Calendar here is the user's own Google Calendar, shown in the platform's Calendar panel: one or more Google
 accounts (work and personal, say), every account's calendars in one grid. Times are in the user's time zone unless
 you give an offset; days are YYYY-MM-DD.
@@ -69,22 +69,41 @@ when = "(Calendar · "
 pattern = '^(?=\(Calendar · [^:)\n]*: ([^)\n]*)\))\(Calendar · ([^:)\n]*):'
 otherwise = "From Calendar"
 
-# What its messages to its own agent are, as Chat and the list say them: its own asks, never the user's words. [asked]
-# above reads the first one, which the agent is started with (agents.start says no kind).
+# What its messages to its own agent are, as Chat and the list say them: its own asks, never the user's words. Each
+# says its kind, the first one too (agents.start's kind, 1.16); [asked] above reads those stored before.
+# (1.16) `shared`: what the group's other agents are shown of one -- "line", a request the user made here (its line,
+# and the words they typed, `words`, whole); "none", the app's own work, never shown. `kept`: "line", its own agent's
+# history keeps the line and its answer once the turn is over -- each of these turns stands alone, the app keeping
+# the asks, the proposals and the notes.
 [[messages]]
 kind = "quick_add"
 shape = "notice"
 line = "Quick add: {words}"
+shared = "line"
+kept = "line"
 
 [[messages]]
 kind = "find_time"
 shape = "notice"
 line = "Find a time: {words}"
+shared = "line"
+kept = "line"
 
+# The daily brief the app asks for itself at brief_time (assist.py brief_due): its own work.
 [[messages]]
 kind = "brief"
 shape = "notice"
 line = "Daily brief for {day}"
+shared = "none"
+kept = "line"
+
+# The brief the user asked for ("Brief me", "Again").
+[[messages]]
+kind = "brief_asked"
+shape = "notice"
+line = "Daily brief for {day}"
+shared = "line"
+kept = "line"
 
 # The user's own words from a "Tell agent" box, carried to its own agent: drawn as the user's message, the event or
 # the slot they were about above them.
@@ -95,10 +114,13 @@ by_user = true
 line = "Calendar · {what}, {when}"
 open = "ag://calendar/event/{id}"
 
+# Making the user's Google sign-in client, asked from the setup screen: whole in its agent's history, as each step
+# after the first refers back to it.
 [[messages]]
 kind = "setup"
 shape = "notice"
 line = "Google setup: {what}"
+shared = "line"
 
 [[messages]]
 kind = "tell_slot"

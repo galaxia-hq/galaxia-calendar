@@ -15,6 +15,8 @@ from unittest import mock
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
+from galaxia_app import Busy
+from galaxia_app.calls import HereAgents
 from galaxia_app.manifest import load
 from galaxia_app.testing import FakeGalaxia
 
@@ -52,9 +54,16 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual((m.name, m.label, m.access), ("calendar", "Calendar", "task"))
         self.assertEqual([t.name for t in m.tools], ["list", "event", "free", "propose", "note", "setup"])
         self.assertTrue(m.capabilities.message_agents and m.capabilities.notify and m.capabilities.context)
-        self.assertEqual({x.kind for x in m.messages}, {"quick_add", "find_time", "brief", "setup", "tell", "tell_slot"})
+        self.assertEqual({x.kind for x in m.messages},
+                         {"quick_add", "find_time", "brief", "brief_asked", "setup", "tell", "tell_slot"})
         tell = {x.kind: x for x in m.messages}
         self.assertEqual((tell["tell"].shape, tell["tell"].by_user), ("yours", True))      # the user's own words
+        self.assertEqual({k: (x.shared, x.kept) for k, x in tell.items()}, {               # (1.16)
+            "quick_add": ("line", "line"), "find_time": ("line", "line"),                   # the user's asks, alone
+            "brief": ("none", "line"), "brief_asked": ("line", "line"),                     # its own brief; the user's
+            "setup": ("line", ""),                                                          # later steps refer back
+            "tell": ("", ""), "tell_slot": ("", "")})                                       # the user's words, whole
+        self.assertEqual(tell["brief_asked"].line, tell["brief"].line)
         self.assertEqual(tell["tell_slot"].open, "ag://calendar/day/{day}")
         self.assertNotIn("prepar", m.instructions.lower())
         self.assertEqual([lk.form for lk in m.links], ["event/<id>", "day/<day>", "week/<day>"])
@@ -504,6 +513,8 @@ class OwnAgentTest(unittest.TestCase):
         (started,) = self.h.fake.platform.started
         self.assertEqual(started["name"], "Calendar")
         self.assertTrue(started["text"].startswith("(Calendar · quick add: drinks with the design team"))
+        self.assertEqual((started["kind"], started["fields"]),                  # its first message the app's too (1.16)
+                         ("quick_add", {"words": "drinks with the design team sometime thursday"}))
         ch = started["channel"]
         self.h.tool("propose", {"action": "create", "title": "Drinks", "start": at(self.h.today + timedelta(days=3), 17.5),
                                 "request": ask["id"]}, caller=ch)
@@ -520,6 +531,7 @@ class OwnAgentTest(unittest.TestCase):
         ask = self.h.post("ask", {"kind": "brief", "day": self.h.today.isoformat()})["ask"]
         ch = self.h.fake.platform.started[0]["channel"]
         self.assertIn("What the app found:", self.h.fake.platform.started[0]["text"])
+        self.assertEqual(self.h.fake.platform.started[0]["kind"], "brief_asked")              # the user's "Brief me"
         self.h.tool("note", {"kind": "brief", "day": self.h.today.isoformat(), "text": "- Design review at 3\n- Answer Ben",
                              "request": ask["id"]}, caller=ch)
         got = self.h.get("brief", day=self.h.today.isoformat())
@@ -540,10 +552,22 @@ class OwnAgentTest(unittest.TestCase):
             self.h.app.brief_due()
             self.h.app.brief_due()
         self.assertEqual(len(self.h.fake.platform.started), 1)
+        self.assertEqual(self.h.fake.platform.started[0]["kind"], "brief")                    # the app's own
         (a,) = [x for x in self.h.get("state")["asks"] if x["kind"] == "brief"]
         self.h.tool("note", {"kind": "brief", "day": a["day"], "text": "- A light day", "request": a["id"]},
                     caller=self.h.fake.platform.started[0]["channel"])
         self.assertTrue(any(n["key"] == "brief" and n["text"] == "A light day" for n in self.h.fake.platform.notices))
+
+    def test_an_ask_kept_while_busy_starts_a_new_agent_with_its_kind(self):
+        self.h.post("ask", {"kind": "quick_add", "text": "drinks thursday"})
+        with mock.patch.object(HereAgents, "send", side_effect=Busy("its terminal is busy")):
+            self.h.post("ask", {"kind": "find_time", "text": "30 min with Ana"})
+        self.h.app.store.put("agent", None)                                     # (its agent gone meanwhile)
+        self.h.app.send_waiting()
+        again = self.h.fake.platform.started[-1]
+        self.assertEqual(len(self.h.fake.platform.started), 2)
+        self.assertTrue(again["text"].startswith("(Calendar · find a time: 30 min with Ana"))
+        self.assertEqual((again["kind"], again["fields"]), ("find_time", {"words": "30 min with Ana"}))
 
     def test_an_ai_feature_turned_off_is_refused_and_held_agents_never_start(self):
         self.h.post("settings", {"ai_find_time": False})

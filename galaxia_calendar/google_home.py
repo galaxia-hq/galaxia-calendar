@@ -618,7 +618,8 @@ class AutoSetup:
         text = (f"({self.label} · setup: Test users) request {request}\n\nThe user's Google addresses, to add as "
                 f"test users on the Audience page -- each typed and committed on its own (Enter), then Save: " +
                 ", ".join(addresses) + f"\nThen go on from step 6, reporting with {self.tool}.")
-        self._ask(text, {"kind": "setup", "fields": {"what": "Add test users"}})
+        # (1.16) the addresses the user typed: their own words, shown whole beside the line where setup is shared
+        self._ask(text, {"kind": "setup", "fields": {"what": "Add test users", "words": ", ".join(addresses)}})
         self._changed()
 
     def cancel(self) -> None:

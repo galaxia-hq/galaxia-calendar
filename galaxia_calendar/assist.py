@@ -406,8 +406,8 @@ class Assist:
         return (self.store.get("agent") or {}).get("channel") or ""
 
     def tell_agent(self, text: str, said: dict, instance: Optional[Here] = None) -> bool:
-        """`text` to its own agent: sent (as its kind, `said`), or the agent started with it if it has none. Busy:
-        kept and sent again later. -> whether it went, or waits to."""
+        """`text` to its own agent: sent (as its kind, `said`), or the agent started with it, as its kind too (1.16), if
+        it has none. Busy: kept and sent again later. -> whether it went, or waits to."""
         if os.environ.get(AGENTS_ENV, "").lower() == "held":
             self.held_asks.append({"text": text, "said": said})
             return True
@@ -419,7 +419,7 @@ class Assist:
             inst = instance or next(iter(self.instances()), None)
             if inst is None:
                 return False
-            ch = inst.agents.start(text, name=AGENT_NAME)
+            ch = inst.agents.start(text, name=AGENT_NAME, **said)
             self.store.put("agent", {"instance": inst.instance.id, "gatherer": inst.instance.gatherer, "channel": ch})
             return True
         except Busy:
@@ -505,7 +505,8 @@ class Assist:
             day = plan["day"]
             rec = self.store.add_ask(kind, {"day": day.isoformat(), "auto": plan["auto"], "digest": plan["digest"]})
             text = self._brief_text(plan, rec["id"], ctx)
-            said = {"kind": kind, "fields": {"day": said_day(day)}}
+            said = {"kind": "brief" if plan["auto"] else "brief_asked",     # (the app's own, or the user's click)
+                    "fields": {"day": said_day(day)}}
         if not self.tell_agent(text, said, instance):
             self.store.set_ask(rec["id"], status="failed", done=time.time(),
                                error=self.store.get("agent_error") or "no Calendar agent could be started")
