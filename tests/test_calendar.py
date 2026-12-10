@@ -503,10 +503,12 @@ class BackendTest(unittest.TestCase):
 
 class OwnAgentTest(unittest.TestCase):
     """The app's own agent: started with the first ask, sent the next ones with their kind; its answers through the
-    tools close the asks."""
+    tools close the asks. The instance with no agent attached to it here (Host's c1 detached): since Galaxia's step 44
+    only an app's own agents are attached, and one lone attached agent is taken for Calendar's own."""
 
     def setUp(self):
         self.h = Host(self)
+        self.h.fake.detach(self.h.inst, "c1")
 
     def test_quick_add_starts_the_agent_and_its_proposal_answers_the_ask(self):
         ask = self.h.post("ask", {"kind": "quick_add", "text": "drinks with the design team sometime thursday"})["ask"]
@@ -526,6 +528,59 @@ class OwnAgentTest(unittest.TestCase):
         send = self.h.calls("agents.send")[-1]
         self.assertEqual((send["channel"], send["kind"]), (ch, "find_time"))
         self.assertTrue(send["text"].startswith("(Calendar · find a time: 30 min with Ana"))
+
+    def quick_add(self):
+        return self.h.post("ask", {"kind": "quick_add", "text": "drinks with the design team sometime thursday"})
+
+    def test_an_instance_from_before_keeps_the_agent_it_started(self):
+        """(Galaxia's step 44) An instance opened before it, its agent kept ("agent"): that agent asked still, none
+        started."""
+        self.h.fake.attach(self.h.inst, "c1")
+        self.h.app.store.put("agent", {"instance": self.h.inst.id, "gatherer": self.h.inst.gatherer, "channel": "c1"})
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["c1"])
+
+    def test_one_kept_that_is_gone_gives_way_to_the_instances_own(self):
+        """The agent kept gone (discarded: attached to no instance): the instance's own -- 1.17's [[agents]], named
+        "Calendar" -- asked and kept, none started, the gone one never sent to."""
+        self.h.app.store.put("agent", {"instance": self.h.inst.id, "gatherer": self.h.inst.gatherer, "channel": "gone"})
+        self.h.fake.platform.states["own-1"] = {"name": "Calendar"}
+        self.h.fake.attach(self.h.inst, "own-1")
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+        self.assertEqual(self.h.app.store.get("agent")["channel"], "own-1")
+
+    def test_one_kept_that_is_gone_and_no_own_one_starts_one(self):
+        """The agent kept gone and the instance with no own one (opened before step 44): one started, the gone one
+        never sent to."""
+        self.h.app.store.put("agent", {"instance": self.h.inst.id, "gatherer": self.h.inst.gatherer, "channel": "gone"})
+        self.quick_add()
+        (started,) = self.h.fake.platform.started
+        self.assertEqual(started["name"], "Calendar")
+        self.assertEqual(self.h.calls("agents.send"), [])
+        self.assertEqual(self.h.app.store.get("agent")["channel"], started["channel"])
+
+    def test_a_new_instances_own_agent_is_asked_not_one_started(self):
+        """A new instance's own agent (1.17's [[agents]]: named "Calendar", attached), with none kept: the first ask
+        goes to it (agents.send), none started -- another attached agent (c1) not taken for it."""
+        self.h.fake.attach(self.h.inst, "c1")
+        self.h.fake.platform.states["own-1"] = {"name": "Calendar"}
+        self.h.fake.attach(self.h.inst, "own-1")
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+
+    def test_its_own_agent_renamed_is_still_the_one_asked(self):
+        """The instance's own agent renamed by the user before Calendar first asks it (no row named "Calendar"): the
+        instance's one attached agent taken for it, asked, kept; none started."""
+        self.h.fake.platform.states["own-1"] = {"name": "Day planner"}
+        self.h.fake.attach(self.h.inst, "own-1")
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+        self.assertEqual(self.h.app.store.get("agent")["channel"], "own-1")
 
     def test_brief_and_an_agents_note_on_an_event(self):
         ask = self.h.post("ask", {"kind": "brief", "day": self.h.today.isoformat()})["ask"]
@@ -562,7 +617,8 @@ class OwnAgentTest(unittest.TestCase):
         self.h.post("ask", {"kind": "quick_add", "text": "drinks thursday"})
         with mock.patch.object(HereAgents, "send", side_effect=Busy("its terminal is busy")):
             self.h.post("ask", {"kind": "find_time", "text": "30 min with Ana"})
-        self.h.app.store.put("agent", None)                                     # (its agent gone meanwhile)
+        self.h.app.store.put("agent", None)                                     # (its agent gone meanwhile:
+        self.h.fake.detach(self.h.inst, self.h.fake.platform.started[0]["channel"])    # discarded, attached nowhere)
         self.h.app.send_waiting()
         again = self.h.fake.platform.started[-1]
         self.assertEqual(len(self.h.fake.platform.started), 2)
@@ -602,6 +658,7 @@ class TellTest(unittest.TestCase):
 
     def setUp(self):
         self.h = Host(self)
+        self.h.fake.detach(self.h.inst, "c1")  # (no agent attached: its own started -- a lone one is taken for its own)
         self.today = self.h.today
 
     def sent(self):

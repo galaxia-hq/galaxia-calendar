@@ -11,7 +11,7 @@ description = "your Google Calendar, with agents that find times, brief your day
 instances = "one"
 access = "task"
 mark = "mark.svg"
-galaxia = "1.16"
+galaxia = "1.17"
 instructions = """Calendar here is the user's own Google Calendar, shown in the platform's Calendar panel: one or more Google
 accounts (work and personal, say), every account's calendars in one grid. Times are in the user's time zone unless
 you give an offset; days are YYYY-MM-DD.
@@ -53,9 +53,10 @@ about = "A day in the calendar: YYYY-MM-DD."
 form = "week/<day>"
 about = "The week holding a day: YYYY-MM-DD."
 
-[agent]
-offered = true
-name = "Calendar"
+# (1.17) Its own agent, made by the platform as an instance opens (Galaxia's DESIGN.md step 44), named "Calendar":
+# started once Calendar messages it -- its AI's asks. Every agent of the group may use Calendar; none is added to it.
+[[agents]]
+name = "{app}"
 
 [backend]
 command = ["python", "-m", "galaxia_calendar.backend"]

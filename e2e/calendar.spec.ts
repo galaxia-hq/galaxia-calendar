@@ -5,11 +5,10 @@
 import type { FrameLocator, Page } from "@playwright/test";
 import { expect, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
-import { alone, kitLoaded, openApp } from "./galaxia/app-panels";
+import { kitLoaded, openApp } from "./galaxia/app-panels";
 
 async function opened(page: Page, size?: { width: number; height: number }) {
   if (size) await page.setViewportSize(size);
-  await alone(page, "calendar");
   await page.goto("/");
   const got = await openApp(page, "Calendar", "calendar");
   await kitLoaded(got.panel);
@@ -23,9 +22,6 @@ async function opened(page: Page, size?: { width: number; height: number }) {
 const own = (title: string) => `${title} · ${test.info().project.name}`;
 const ev = (panel: FrameLocator, title: string) => panel.locator("#view [data-id]", { hasText: title }).first();
 
-test.afterEach(async ({ page }) => {
-  await alone(page, "calendar", false);
-});
 
 test("views by keyboard, and an event's popover", async ({ page }) => {
   const { panel } = await opened(page);

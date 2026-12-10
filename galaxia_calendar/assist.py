@@ -389,25 +389,54 @@ class Assist:
     # -- its own agent
 
     def _agent(self) -> Optional[Tuple[Here, str]]:
+        """Calendar's agent and an instance it is attached to: the one kept ("agent"), where it is attached still;
+        else -- none kept, or the one kept gone (discarded: attached to no instance, never sent to) -- the instance's
+        own (`_own`). None: neither."""
         a = self.store.get("agent")
-        if not a:
-            return None
-        found = []
+        if a:
+            found = []
+            for i in self.instances():
+                try:
+                    if a.get("channel") in i.agents.attached():
+                        found.append(i)
+                except GalaxiaError:
+                    continue
+            inst = next((i for i in found if i.instance.id == a.get("instance")), found[0] if found else None)
+            if inst is not None:
+                return inst, a["channel"]
+        return self._own()
+
+    def _own(self) -> Optional[Tuple[Here, str]]:
+        """(1.17) The agent the platform made with an instance ([[agents]], attached to it): the one named AGENT_NAME;
+        else -- renamed by the user -- an instance's one attached agent (since Galaxia's step 44 an app's own agents
+        alone are attached). Kept as Calendar's from now on -> it and its instance; None: no instance has one."""
+        listed = []
         for i in self.instances():
             try:
-                if a.get("channel") in i.agents.attached():
-                    found.append(i)
+                rows = [r for r in i.agents.list() if r.get("channel")]
             except GalaxiaError:
                 continue
-        inst = next((i for i in found if i.instance.id == a.get("instance")), found[0] if found else None)
-        return (inst, a["channel"]) if inst is not None else None
+            listed.append((i, rows))
+            for r in rows:
+                name = r.get("name")
+                name = name.get("text") if isinstance(name, dict) else name
+                if name == AGENT_NAME:
+                    return self._keep_agent(i, str(r["channel"]))
+        lone = next(((i, rows[0]) for i, rows in listed if len(rows) == 1), None)
+        return self._keep_agent(lone[0], str(lone[1]["channel"])) if lone else None
+
+    def _keep_agent(self, inst: Here, channel: str) -> Tuple[Here, str]:
+        """`channel` kept as Calendar's agent ("agent"), with the instance it is attached to."""
+        self.store.put("agent", {"instance": inst.instance.id, "gatherer": inst.instance.gatherer, "channel": channel})
+        return inst, channel
 
     def own_channel(self) -> str:
         return (self.store.get("agent") or {}).get("channel") or ""
 
     def tell_agent(self, text: str, said: dict, instance: Optional[Here] = None) -> bool:
-        """`text` to its own agent: sent (as its kind, `said`), or the agent started with it, as its kind too (1.16), if
-        it has none. Busy: kept and sent again later. -> whether it went, or waits to."""
+        """`text` to its own agent (`_agent`: the one kept, else the instance's own, 1.17): sent (as its kind, `said`),
+        or -- an instance with none -- the agent started with it, as its kind too (1.16). Busy: kept and sent again
+        later. -> whether it went, or waits to."""
         if os.environ.get(AGENTS_ENV, "").lower() == "held":
             self.held_asks.append({"text": text, "said": said})
             return True
@@ -419,6 +448,7 @@ class Assist:
             inst = instance or next(iter(self.instances()), None)
             if inst is None:
                 return False
+            # (an instance with no agent of its own: one opened before Galaxia's step 44, 1.17's [[agents]])
             ch = inst.agents.start(text, name=AGENT_NAME, **said)
             self.store.put("agent", {"instance": inst.instance.id, "gatherer": inst.instance.gatherer, "channel": ch})
             return True

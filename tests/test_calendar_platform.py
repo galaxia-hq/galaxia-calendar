@@ -55,3 +55,33 @@ class PlatformTest(HomeBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnAgentTest(HomeBase):
+    """(1.17, Galaxia's DESIGN.md step 44) A new Calendar on a real platform, its asks sent (the stub in every
+    harness's place): its own agent made as it opens -- named "Calendar", attached to it -- and Calendar's first ask
+    sent to it, no other agent started."""
+
+    def setUp(self):
+        super().setUp()
+        env = unittest.mock.patch.dict(os.environ, {"GALAXIA_CALENDAR_PROVIDER": "sample", "GALAXIA_CALENDAR_AGENTS": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.d = Platform(apps=[FOLDER]).within(self)
+        self.inst = self.d.open("calendar", "g")
+
+    def named(self):
+        """The group's agents named "Calendar", as the page lists them."""
+        home = self.d.get("/api/home")
+        g = next(x for x in home["gatherers"] if x["name"] == "g")
+        name = lambda a: a.get("name").get("text") if isinstance(a.get("name"), dict) else a.get("name")  # noqa: E731
+        return [a["channel"] for a in g["agents"] if name(a) == "Calendar"]
+
+    def test_made_as_it_opens_and_asked_first(self):
+        (own,) = self.d.agents_of(self.inst)
+        self.assertEqual(self.named(), [own])
+        status, got, _ = self.d.app_ask("calendar", self.inst, "POST", "ask", {"kind": "quick_add", "text": "drinks thursday"})
+        self.assertLess(status, 400, got)
+        self.assertTrue(until(lambda: self.d.app_ask("calendar", self.inst, "GET", "state")[1]["agent"]["channel"] == own, 10))
+        self.assertEqual(self.d.agents_of(self.inst), [own])          # no other agent started for it
+        self.assertEqual(self.named(), [own])

@@ -29,7 +29,7 @@ writes on its own.
   "add Maya to this", "move this to tomorrow same time", "book a room and invite Maya", "block this for focus". The
   agent answers with a suggestion, a note on the event, or a question in the panel. It's your own message, so no AI
   setting turns it off.
-- **AI, by the app's own agent** (shown with Galaxia's mark): quick add in plain words ("Lunch with Maya Fri 1pm at
+- **AI, by the app's own agent** (named "Calendar", made with Calendar as it opens; shown with Galaxia's mark): quick add in plain words ("Lunch with Maya Fri 1pm at
   Nopa" is read at once; what the app can't read goes to the agent), finding a time with AI, and a daily brief each
   morning. Each can be turned off in the settings.
 - **Agents working with Calendar** read your calendar and propose: new events, changes, deletions and answers to

@@ -8,7 +8,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
-import { alone, kitLoaded, openApp } from "./galaxia/app-panels";
+import { kitLoaded, openApp } from "./galaxia/app-panels";
 
 const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
 const SITE = `http://127.0.0.1:${PORT + 1}`;
@@ -20,7 +20,6 @@ const SHARED = join(process.env.CALENDAR_E2E_SETUP as string, "home", "google");
 test.use({ baseURL: SITE });
 
 async function opened(page: Page) {
-  await alone(page, "calendar");
   await page.goto("/");
   const got = await openApp(page, "Calendar", "calendar");
   await kitLoaded(got.panel);
@@ -62,7 +61,6 @@ async function consented(page: Page, press: () => Promise<void>) {
 test.afterEach(async ({ page }) => {
   await fake(page, "offline?on=0");
   await fake(page, "hold?on=0");
-  await alone(page, "calendar", false);
 });
 
 test("the setup screen, two accounts signed in, one expired and offline, signed in again, both removed", async ({ page }) => {

@@ -6,11 +6,10 @@
 import type { FrameLocator, Page } from "@playwright/test";
 import { expect, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
-import { alone, kitLoaded, openApp } from "./galaxia/app-panels";
+import { kitLoaded, openApp } from "./galaxia/app-panels";
 
 async function opened(page: Page, size?: { width: number; height: number }) {
   if (size) await page.setViewportSize(size);
-  await alone(page, "calendar");
   await page.goto("/");
   const got = await openApp(page, "Calendar", "calendar");
   await kitLoaded(got.panel);
@@ -62,9 +61,6 @@ const DEFAULTS = { week_start: null, timezone: "", second_tz: "", default_length
   ai_brief: true, ai_proposals: true, notify_system: true };
 const HOME = "alex.rivera@personal.example";
 
-test.afterEach(async ({ page }) => {
-  await alone(page, "calendar", false);
-});
 
 test("the bar: menu, today, previous and next, the view menu, search, quick add", async ({ page }) => {
   const { panel } = await opened(page);

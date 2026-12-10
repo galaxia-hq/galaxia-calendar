@@ -4,13 +4,12 @@
 // Remove from list, and the busy blocks with their popover. SHOTS=<folder>: screenshots too (not asserted).
 import type { FrameLocator, Page } from "@playwright/test";
 import { expect, test } from "./galaxia/test";
-import { alone, kitLoaded, openApp, pickTheme } from "./galaxia/app-panels";
+import { kitLoaded, openApp, pickTheme } from "./galaxia/app-panels";
 
 const NINA = "nina.patel@example.com", OMAR = "omar.haddad@example.com", LUCIA = "lucia.ferraro@example.com";
 
 async function opened(page: Page, size?: { width: number; height: number }, theme?: string) {
   if (size) await page.setViewportSize(size);
-  await alone(page, "calendar");
   await page.goto("/");
   if (theme) await pickTheme(page, theme);
   const got = await openApp(page, "Calendar", "calendar");
@@ -34,9 +33,6 @@ async function lookUp(panel: FrameLocator, typed: string, name: RegExp) {
   await box.press("Enter");
 }
 
-test.afterEach(async ({ page }) => {
-  await alone(page, "calendar", false);
-});
 
 test("search for people: their events, their busy times, or that they don't share", async ({ page }) => {
   const { panel } = await opened(page);

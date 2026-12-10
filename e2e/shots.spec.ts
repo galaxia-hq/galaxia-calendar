@@ -2,7 +2,7 @@
 // narrow, and of the setup screen on Google (the fake's platform, playwright.config.ts) -- SHOTS=<folder> to take
 // them: for looking at, not asserted.
 import { expect, test } from "./galaxia/test";
-import { alone, kitLoaded, openApp, pickTheme } from "./galaxia/app-panels";
+import { kitLoaded, openApp, pickTheme } from "./galaxia/app-panels";
 import { GATHERER } from "./galaxia/home";
 import type { Page } from "@playwright/test";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -16,7 +16,6 @@ test.skip(!DIR, "SHOTS names the folder for the screenshots");
 
 async function shown(page: Page, theme: string, w: number, h: number) {
   await page.setViewportSize({ width: w, height: h });
-  await alone(page, "calendar");
   await page.goto("/");
   await pickTheme(page, theme);
   const got = await openApp(page, "Calendar", "calendar");
@@ -25,9 +24,6 @@ async function shown(page: Page, theme: string, w: number, h: number) {
   return got;
 }
 
-test.afterEach(async ({ page }) => {
-  await alone(page, "calendar", false);
-});
 
 test.describe("on Google, before signing in", () => {
   test.use({ baseURL: `http://127.0.0.1:${PORT + 1}` });

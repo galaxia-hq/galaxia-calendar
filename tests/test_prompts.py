@@ -32,6 +32,7 @@ class At:
 class CalendarPromptTest(unittest.TestCase):
     def setUp(self):
         self.h = Host(self)
+        self.h.fake.detach(self.h.inst, "c1")  # (no agent attached: its own started -- a lone one is taken for its own)
         self.today = self.h.today
 
     def at(self, hour, minute=0, day=None):
@@ -49,6 +50,7 @@ class CalendarPromptTest(unittest.TestCase):
         self.h.post("ask", {"kind": "quick_add", "text": "drinks thursday"})
         own = self.h.fake.platform.started[0]["channel"]
         self.h.fake.attach(self.h.inst, own)
+        self.h.fake.attach(self.h.inst, "c1")              # (another agent working with it, its own started first)
         with mock.patch.object(assist, "VIEW_SETTLE", 0.05):
             self.h.post("view", {"view": "week", "date": self.today.isoformat(), "event": "review"})
             self.assertTrue(until(lambda: any("The user opened" in t for t in self.h.told("c1"))))
