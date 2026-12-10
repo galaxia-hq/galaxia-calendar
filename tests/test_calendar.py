@@ -541,15 +541,24 @@ class OwnAgentTest(unittest.TestCase):
         self.assertEqual(self.h.fake.platform.started, [])
         self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["c1"])
 
+    def older_galaxia(self):
+        """A Galaxia before 1.18: its agents.list says no `own`."""
+        listed = self.h.fake.platform._agents_list
+        self.h.fake.platform._agents_list = lambda inst, args, incoming: [
+            {k: v for k, v in r.items() if k != "own"} for r in listed(inst, args, incoming)]
+
+    def sent(self):
+        return [c["channel"] for c in self.h.calls("agents.send")]
+
     def test_one_kept_that_is_gone_gives_way_to_the_instances_own(self):
-        """The agent kept gone (discarded: attached to no instance): the instance's own -- 1.17's [[agents]], named
-        "Calendar" -- asked and kept, none started, the gone one never sent to."""
+        """The agent kept gone (discarded: attached to no instance): the instance's own -- 1.17's [[agents]], which
+        agents.list says is its own (1.18) -- asked and kept, none started, the gone one never sent to."""
         self.h.app.store.put("agent", {"instance": self.h.inst.id, "gatherer": self.h.inst.gatherer, "channel": "gone"})
         self.h.fake.platform.states["own-1"] = {"name": "Calendar"}
-        self.h.fake.attach(self.h.inst, "own-1")
+        self.h.fake.attach(self.h.inst, "own-1", own=True)
         self.quick_add()
         self.assertEqual(self.h.fake.platform.started, [])
-        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+        self.assertEqual(self.sent(), ["own-1"])
         self.assertEqual(self.h.app.store.get("agent")["channel"], "own-1")
 
     def test_one_kept_that_is_gone_and_no_own_one_starts_one(self):
@@ -563,23 +572,55 @@ class OwnAgentTest(unittest.TestCase):
         self.assertEqual(self.h.app.store.get("agent")["channel"], started["channel"])
 
     def test_a_new_instances_own_agent_is_asked_not_one_started(self):
-        """A new instance's own agent (1.17's [[agents]]: named "Calendar", attached), with none kept: the first ask
+        """A new instance's own agent (1.17's [[agents]], attached; 1.18: its own), with none kept: the first ask
         goes to it (agents.send), none started -- another attached agent (c1) not taken for it."""
+        self.h.fake.attach(self.h.inst, "c1")
+        self.h.fake.platform.states["own-1"] = {"name": "Calendar"}
+        self.h.fake.attach(self.h.inst, "own-1", own=True)
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual(self.sent(), ["own-1"])
+
+    def test_its_own_agent_renamed_is_still_the_one_asked(self):
+        """(1.18) The instance's own agent renamed by the user before Calendar first asks it, another agent attached
+        beside it: the one agents.list says is its own asked, kept; none started."""
+        self.h.fake.attach(self.h.inst, "c1")
+        self.h.fake.platform.states["own-1"] = {"name": "Day planner"}
+        self.h.fake.attach(self.h.inst, "own-1", own=True)
+        self.quick_add()
+        self.assertEqual(self.h.fake.platform.started, [])
+        self.assertEqual(self.sent(), ["own-1"])
+        self.assertEqual(self.h.app.store.get("agent")["channel"], "own-1")
+
+    def test_an_agent_not_its_own_is_never_taken_for_it_whatever_its_name(self):
+        """(1.18) The instance's one attached agent, named "Calendar" but not its own (attached by an app's
+        agents.attach before Galaxia's step 44): never sent to; Calendar's own started."""
+        self.h.fake.platform.states["c1"] = {"name": "Calendar"}
+        self.h.fake.attach(self.h.inst, "c1")
+        self.quick_add()
+        (started,) = self.h.fake.platform.started
+        self.assertEqual(self.h.calls("agents.send"), [])
+        self.assertEqual(self.h.app.store.get("agent")["channel"], started["channel"])
+
+    def test_on_an_older_galaxia_the_one_named_calendar_is_its_own(self):
+        """(1.17: no `own`) The attached agent named "Calendar" taken for its own, another attached beside it not."""
+        self.older_galaxia()
         self.h.fake.attach(self.h.inst, "c1")
         self.h.fake.platform.states["own-1"] = {"name": "Calendar"}
         self.h.fake.attach(self.h.inst, "own-1")
         self.quick_add()
         self.assertEqual(self.h.fake.platform.started, [])
-        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+        self.assertEqual(self.sent(), ["own-1"])
 
-    def test_its_own_agent_renamed_is_still_the_one_asked(self):
-        """The instance's own agent renamed by the user before Calendar first asks it (no row named "Calendar"): the
-        instance's one attached agent taken for it, asked, kept; none started."""
+    def test_on_an_older_galaxia_its_own_renamed_is_the_lone_one(self):
+        """(1.17: no `own`) Renamed by the user (no row named "Calendar"): the instance's one attached agent taken for
+        its own, asked, kept; none started."""
+        self.older_galaxia()
         self.h.fake.platform.states["own-1"] = {"name": "Day planner"}
         self.h.fake.attach(self.h.inst, "own-1")
         self.quick_add()
         self.assertEqual(self.h.fake.platform.started, [])
-        self.assertEqual([c["channel"] for c in self.h.calls("agents.send")], ["own-1"])
+        self.assertEqual(self.sent(), ["own-1"])
         self.assertEqual(self.h.app.store.get("agent")["channel"], "own-1")
 
     def test_brief_and_an_agents_note_on_an_event(self):

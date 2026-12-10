@@ -55,6 +55,7 @@ about = "The week holding a day: YYYY-MM-DD."
 
 # (1.17) Its own agent, made by the platform as an instance opens (Galaxia's DESIGN.md step 44), named "Calendar":
 # started once Calendar messages it -- its AI's asks. Every agent of the group may use Calendar; none is added to it.
+# Calendar knows it by agents.list's `own` (Galaxia 1.18); on 1.17, by its name, else as the one agent attached.
 [[agents]]
 name = "{app}"
 
