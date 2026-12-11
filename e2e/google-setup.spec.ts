@@ -12,7 +12,7 @@ import { expect, test } from "./galaxia/test";
 import { GATHERER } from "./galaxia/home";
 import { kitLoaded, openApp } from "./galaxia/app-panels";
 
-const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
+const PORT = Number(process.env.GALAXIA_E2E_PORT || 27950); // (playwright.config.ts's)
 const SITE = `http://127.0.0.1:${PORT + 1}`;
 const FAKE = `http://127.0.0.1:${PORT + 2}`;
 const DIR = process.env.CALENDAR_E2E_SETUP as string;

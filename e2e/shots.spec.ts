@@ -9,7 +9,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const pane = (page: Page) => page.locator("#top-row > .app-pane[data-app=calendar]");
-const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
+const PORT = Number(process.env.GALAXIA_E2E_PORT || 27950); // (playwright.config.ts's)
 
 const DIR = process.env.SHOTS || "";
 test.skip(!DIR, "SHOTS names the folder for the screenshots");

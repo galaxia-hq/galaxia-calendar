@@ -17,7 +17,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PYTHON = process.env.GALAXIA_PYTHON || "python3";
-const PORT = Number(process.env.GALAXIA_E2E_PORT || 47932);
+// Its default ports (PORT to PORT + 2) are below the ports a system hands out itself (Linux's 32768-60999, macOS's
+// and Windows' 49152-65535), where one the platform takes for an app's panel could be one first, and no other app's
+// tests use them (galaxia/testing/README.md, "Browser tests").
+const PORT = Number(process.env.GALAXIA_E2E_PORT || 27950);
 const GOOGLE_PORT = PORT + 1; // Calendar on the fake Google (e2e/google.spec.ts reads the same)
 const FAKE_PORT = PORT + 2; // the fake Google
 process.env.GALAXIA_CALENDAR_PROVIDER = process.env.CALENDAR_E2E_PROVIDER || "sample"; // ("google": its setup screen)
